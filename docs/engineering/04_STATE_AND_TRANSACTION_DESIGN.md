@@ -1,0 +1,1 @@
+../../../AppProject/workbuddy/VueClashMimoGPT/04_STATE_AND_TRANSACTION_DESIGN.md

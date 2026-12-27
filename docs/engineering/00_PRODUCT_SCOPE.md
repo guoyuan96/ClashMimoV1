@@ -1,0 +1,1 @@
+../../../AppProject/workbuddy/VueClashMimoGPT/00_PRODUCT_SCOPE.md

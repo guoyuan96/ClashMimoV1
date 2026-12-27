@@ -1,0 +1,1 @@
+../../../AppProject/workbuddy/VueClashMimoGPT/02_IPC_API_CONTRACT.md

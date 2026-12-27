@@ -1,0 +1,1 @@
+../../../AppProject/workbuddy/VueClashMimoGPT/01_AS_IS_ARCHITECTURE.md
