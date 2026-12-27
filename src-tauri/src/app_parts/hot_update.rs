@@ -9,10 +9,15 @@
 // 数据目录不在 TCC 保护范围，启动不弹框。热更新目录不存在/服务器起不来时
 // 退回包内界面，不影响使用。IPC 权限由
 // capabilities/default.json 的 remote urls 放行这个本地 origin 调 bridge，
-// 但热更新界面无签名，bridge 入口按 origin 分级授权（安全项 5，见 ipc.rs
+// bridge 入口按 origin 分级授权（安全项 5，见 ipc.rs
 // REMOTE_ALLOWED_CHANNELS）：只许只读/低风险白名单，剪贴板/订阅原文/TUN/
 // 设置写入/内核控制等敏感通道只许打包界面。热更新界面因此是只读查看；
 // 要做敏感操作，删数据目录 renderer-dist 后重启回打包界面。
+// 签名校验（2026-12-27 安全项）：renderer-dist 必须带 Ed25519 签名的
+// hot-manifest.json/hot-manifest.sig（公钥内置 security.rs，私钥只在
+// 开发者本机，scripts/sign-hot-update.mjs 签名）。启动、轮询变化、
+// 每个文件请求都验签+逐文件哈希；签名不对/文件被换一律拒绝提供并
+// 回打包界面，签好同步过来后轮询自动恢复热更新，不用重启。
 fn hot_dist_dir() -> PathBuf {
     if let Ok(d) = std::env::var("VUECLASHMIMO_GPTV1_RENDERER") { if !d.is_empty() { return PathBuf::from(d); } }
     data_dir().join("renderer-dist")
@@ -120,6 +125,11 @@ fn serve_hot_conn(mut stream: std::net::TcpStream, dist: &Path) {
     };
     if !host_ok { reply(&mut stream, "403 Forbidden", "text/plain", b"forbidden"); return; }
     if method != "GET" && method != "HEAD" { reply(&mut stream, "405 Method Not Allowed", "text/plain", b"method"); return; }
+    // 逐请求验签：启动后文件被换/清单被改，立刻拒绝提供（不靠启动时那一次）
+    let manifest = match crate::security::verify_hot_dist(dist) {
+        Ok(m) => m,
+        Err(_) => { reply(&mut stream, "403 Forbidden", "text/plain", b"hot update signature invalid"); return; }
+    };
     // 词法检查之后再做真实路径校验：dist 目录内的符号链接若指向目录外（如 state.json），
     // canonicalize 后不在 root 下，一律拒绝；单文件上限 64MB，防超大文件整读进内存
     match hot_resolve(dist, raw_path).and_then(|f| {
@@ -128,11 +138,32 @@ fn serve_hot_conn(mut stream: std::net::TcpStream, dist: &Path) {
         if !target.starts_with(&root) { return None; }
         let meta = std::fs::metadata(&target).ok()?;
         if !meta.is_file() || meta.len() > 64 * 1024 * 1024 { return None; }
-        std::fs::read(&target).ok().map(|b| (target, b))
+        let body = std::fs::read(&target).ok()?;
+        // 只提供签名清单内的文件且哈希一致（清单/签名文件本身不提供）
+        let rel = target.strip_prefix(&root).ok()?
+            .to_string_lossy().replace('\\', "/");
+        if !manifest.allows(&rel, &body) { return None; }
+        Some((target, body))
     }) {
         Some((f, body)) => reply(&mut stream, "200 OK", hot_mime(&f), &body),
         None => reply(&mut stream, "404 Not Found", "text/plain", b"not found"),
     }
+}
+/// 打包界面地址（签名不对时回这里）：macOS/Linux tauri://localhost，
+/// Windows https://tauri.localhost（与 ipc.rs origin 判定一致）。
+fn bundled_ui_url() -> &'static str {
+    #[cfg(target_os = "windows")]
+    { "https://tauri.localhost/" }
+    #[cfg(not(target_os = "windows"))]
+    { "tauri://localhost/" }
+}
+fn navigate_bundled(app: &AppHandle) -> bool {
+    if let Some(w) = app.get_webview_window("main") {
+        if let Ok(u) = tauri::Url::parse(bundled_ui_url()) {
+            return w.navigate(u).is_ok();
+        }
+    }
+    false
 }
 fn start_hot_update(shared: &SharedState, app: &AppHandle) {
     let dist = hot_dist_dir();
@@ -167,37 +198,68 @@ fn start_hot_update(shared: &SharedState, app: &AppHandle) {
         push_log(shared, &format!("level=error 界面热更新服务线程创建失败（{}），使用包内界面", e));
         return;
     }
-    let url = format!("http://127.0.0.1:{}/index.html", HOT_PORT);
-    if let Some(w) = app.get_webview_window("main") {
-        if let Ok(u) = tauri::Url::parse(&url) {
-            match w.navigate(u) {
-                Ok(()) => push_log(shared, &format!("界面热更新：已加载数据目录 {}（改界面同步 renderer-dist 到数据目录后自动刷新，不用打包；无签名界面只读，敏感操作请用打包界面）", dist.display())),
-                Err(e) => push_log(shared, &format!("level=error 界面热更新导航失败：{}，使用包内界面", e)),
+    // 先验签再导航：签名不对不加载热更新界面，停在打包界面；
+    // 服务器与轮询照常起，签好同步过来后自动切过去（不用重启）
+    let mut hot_active = false;
+    match crate::security::verify_hot_dist(&dist) {
+        Ok(_) => {
+            let url = format!("http://127.0.0.1:{}/index.html", HOT_PORT);
+            if let Some(w) = app.get_webview_window("main") {
+                if let Ok(u) = tauri::Url::parse(&url) {
+                    match w.navigate(u) {
+                        Ok(()) => {
+                            hot_active = true;
+                            push_log(shared, &format!("界面热更新：签名校验通过，已加载数据目录 {}（改界面构建签名后同步 renderer-dist 到数据目录自动刷新，不用打包；热更新界面只读，敏感操作请用打包界面）", dist.display()));
+                        }
+                        Err(e) => push_log(shared, &format!("level=error 界面热更新导航失败：{}，使用包内界面", e)),
+                    }
+                }
             }
         }
+        Err(e) => push_log(shared, &format!("level=error {}，使用包内界面（构建后运行 node scripts/sign-hot-update.mjs renderer-dist 签名再同步）", e)),
     }
-    // 轮询 index.html 变化（同步工具整文件替换，fs watch 易丢事件，2 秒轮询兜底，同 V1）
+    // 轮询 index.html+清单+签名变化（同步工具整文件替换，fs watch 易丢事件，
+    // 2 秒轮询兜底，同 V1）。变化后先验签：通过才刷热更新；不通过回打包
+    // 界面并记错误（同一份坏签名只记一次）；之后签好同步过来自动恢复。
     let shared_watch = shared.clone();
     let app_watch = app.clone();
     let shared_hot_err = shared.clone();
-    let watch_index = index.clone();
+    let watch_dist = dist.clone();
     if let Err(e) = spawn_named("hot-watch", move || {
-        let mut sig = hot_sig(&watch_index);
+        let sig_of = |d: &Path| format!("{}|{}|{}",
+            hot_sig(&d.join("index.html")),
+            hot_sig(&d.join(crate::security::HOT_MANIFEST_NAME)),
+            hot_sig(&d.join(crate::security::HOT_SIGNATURE_NAME)));
+        let mut sig = sig_of(&watch_dist);
+        let mut active = hot_active;
         loop {
             std::thread::sleep(Duration::from_secs(2));
             if shared_watch.lock_runtime().quitting { return; }
-            let cur = hot_sig(&watch_index);
-            if cur.is_empty() || cur == sig { continue; }
-            std::thread::sleep(Duration::from_millis(600)); // 等 assets 同步完再刷，避免刷到一半白屏
-            let cur2 = hot_sig(&watch_index);
-            if cur2.is_empty() { continue; }
+            let cur = sig_of(&watch_dist);
+            if cur == sig { continue; }
+            std::thread::sleep(Duration::from_millis(600)); // 等 assets/清单同步完再判，避免刷到一半
+            let cur2 = sig_of(&watch_dist);
+            if cur2 == sig { continue; }
             sig = cur2;
-            if let Some(w) = app_watch.get_webview_window("main") {
-                let u = format!("http://127.0.0.1:{}/index.html?hot={}", HOT_PORT, now_ms());
-                if let Ok(parsed) = tauri::Url::parse(&u) {
-                    if w.navigate(parsed).is_ok() {
-                        push_log(&shared_watch, "界面热更新：检测到新 renderer-dist，自动刷新界面（不用打包）");
+            match crate::security::verify_hot_dist(&watch_dist) {
+                Ok(_) => {
+                    if let Some(w) = app_watch.get_webview_window("main") {
+                        let u = format!("http://127.0.0.1:{}/index.html?hot={}", HOT_PORT, now_ms());
+                        if let Ok(parsed) = tauri::Url::parse(&u) {
+                            if w.navigate(parsed).is_ok() {
+                                active = true;
+                                push_log(&shared_watch, "界面热更新：签名校验通过，自动刷新界面（不用打包）");
+                            }
+                        }
                     }
+                }
+                Err(e) => {
+                    if active && navigate_bundled(&app_watch) {
+                        push_log(&shared_watch, &format!("level=error {}，已回包内界面", e));
+                    } else if !active {
+                        push_log(&shared_watch, &format!("level=error {}，继续使用包内界面", e));
+                    }
+                    active = false;
                 }
             }
         }

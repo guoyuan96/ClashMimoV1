@@ -1,5 +1,5 @@
 // IPC 类型化层（抄 Clash Verge specta 纪律的轻量版）：
-// 46 个字符串通道保留（界面不用大改），但参数解析与错误码集中在此，
+// 56 个字符串通道保留（界面不用大改），但参数解析与错误码集中在此，
 // 不再各通道手写 as_bool/as_str 猜类型；错误带稳定错误码，前端/日志可据此分类。
 use serde_json::Value;
 
@@ -132,7 +132,7 @@ pub fn known_channel(channel: &str) -> bool {
 
 /// 安全项 5（2026-12-27）：热更新分级授权。
 /// 界面有两种来源：打包界面（Tauri 内嵌资源，tauri://localhost 等本地 origin）
-/// 与热更新界面（数据目录 renderer-dist 经 http://127.0.0.1:47638 加载，无签名）。
+/// 与热更新界面（数据目录 renderer-dist 经 http://127.0.0.1:47638 加载，已签名验签但仍按远程来源分级）。
 /// 两者共用同一个 bridge 命令，capabilities 的 remote 放行只能决定「能不能调 bridge」，
 /// 分不出通道，所以在 bridge 入口按调用方窗口当前 URL 的 origin 分级：
 /// - Bundled（打包界面）：全部通道。
@@ -145,7 +145,7 @@ pub fn known_channel(channel: &str) -> bool {
 /// 文件动作（open-log-dir/export-diagnostics/clear-logs/save-traffic-log/tx-retry）。
 /// 白名单只留渲染页面必需的只读/低风险状态查询；state 已脱敏订阅 raw/URL，
 /// diagnostics 已脱敏。代价：热更新界面变成只读查看，改设置/切节点/开关代理须用打包界面
-/// （删掉数据目录 renderer-dist 后重启即回打包界面），这是无签名热更新的既定取舍。
+/// （删掉数据目录 renderer-dist 后重启即回打包界面），这是热更新远程来源分级的既定取舍。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerTier {
     Bundled,
@@ -154,15 +154,15 @@ pub enum CallerTier {
 }
 
 /// 按窗口 URL 的 scheme/host/port 判来源。port 传 None 表示 URL 无显式端口。
-/// debug 构建的 devUrl（localhost:5173）是本机开发界面，按打包界面算；
-/// release 构建里 5173 不是合法来源，落 Unknown 受限。
+/// debug 构建的 devUrl（localhost:5174）是本机开发界面，按打包界面算；
+/// release 构建里 5174 不是合法来源，落 Unknown 受限。
 pub fn caller_tier(scheme: &str, host: Option<&str>, port: Option<u16>) -> CallerTier {
     let host = host.unwrap_or("");
     // 打包界面：macOS/Linux 为 tauri://localhost，Windows/Android 为 https://tauri.localhost
     if scheme == "tauri" || host == "tauri.localhost" {
         return CallerTier::Bundled;
     }
-    if cfg!(debug_assertions) && scheme == "http" && host == "localhost" && port == Some(5173) {
+    if cfg!(debug_assertions) && scheme == "http" && host == "localhost" && port == Some(5174) {
         return CallerTier::Bundled;
     }
     // 热更新界面：本地静态服务器 127.0.0.1:47638（capabilities remote 只放行此 origin）
@@ -172,27 +172,21 @@ pub fn caller_tier(scheme: &str, host: Option<&str>, port: Option<u16>) -> Calle
     CallerTier::Unknown
 }
 
-/// 热更新（及未知来源）界面可调用的只读/低风险通道白名单（18 个）。
+/// 热更新（及未知来源）界面可调用的只读/低风险通道白名单（8 个，审计收窄）。
+/// 只留渲染必需的低敏状态：state 已脱敏（订阅 raw/URL、globalMerge/globalScript/
+/// kernelConfigOverride 原文都不下发）。原始日志（logs/read-traffic-log）、诊断包
+/// （diagnostics/helper-integrity）、连接目的地（connections）、规则原文（rules-info）、
+/// 出口 IP 与本机网络（proxy-info/network-info/wifi-info/proxy-leftovers）一律只许打包界面。
 /// 新增通道时必须在此显式评估：不加 = 热更新界面无权，这是默认安全姿态。
 pub const REMOTE_ALLOWED_CHANNELS: &[&str] = &[
     "client-error",
-    "connections", // 只读连接列表（已脱敏字段），关闭连接 close-connection 不在此列
-    "diagnostics",
     "global-script-status",
-    "helper-integrity",
     "hide-window",
-    "logs",
-    "network-info",
     "proxies",
-    "proxy-info",
-    "proxy-leftovers",
-    "read-traffic-log",
-    "rules-info",
     "state",
     "traffic-log-size",
     "tx-status",
     "version",
-    "wifi-info",
 ];
 
 pub fn remote_allowed(channel: &str) -> bool {
@@ -205,7 +199,7 @@ pub fn authorize_channel(tier: CallerTier, channel: &str) -> Result<(), String> 
         CallerTier::Bundled => Ok(()),
         CallerTier::RemoteHot | CallerTier::Unknown if remote_allowed(channel) => Ok(()),
         CallerTier::RemoteHot | CallerTier::Unknown => Err(format!(
-            "FORBIDDEN: 热更新界面（未签名，127.0.0.1:47638）无权调用敏感通道 {}；\
+            "FORBIDDEN: 热更新界面（127.0.0.1:47638）无权调用敏感通道 {}；\
              该操作只允许打包界面执行（删除数据目录 renderer-dist 后重启即回打包界面）",
             channel
         )),
@@ -252,7 +246,7 @@ mod tests {
     #[test]
     fn remote_tier_whitelist_only_sensitive_denied() {
         // 白名单与通道表必须对得上：白名单里不许有不存在的通道、不许重复
-        assert_eq!(REMOTE_ALLOWED_CHANNELS.len(), 18);
+        assert_eq!(REMOTE_ALLOWED_CHANNELS.len(), 8);
         for ch in REMOTE_ALLOWED_CHANNELS {
             assert!(known_channel(ch), "白名单通道 {} 不在 CHANNELS 里", ch);
             assert_eq!(REMOTE_ALLOWED_CHANNELS.iter().filter(|c| *c == ch).count(), 1, "白名单重复 {}", ch);
@@ -273,6 +267,8 @@ mod tests {
             "delay", "speedtest", "link-diag", "node-health", "node-detail",
             "clear-logs", "save-traffic-log", "open-log-dir",
             "cleanup-proxy-leftovers", "tx-retry", "export-diagnostics", "close-connection",
+            "connections", "diagnostics", "helper-integrity", "logs", "read-traffic-log",
+            "rules-info", "proxy-info", "network-info", "wifi-info", "proxy-leftovers",
         ] {
             assert!(known_channel(ch), "敏感清单里的 {} 不在 CHANNELS 里", ch);
             assert!(!remote_allowed(ch), "敏感通道 {} 不许进白名单", ch);

@@ -278,6 +278,31 @@ mod tests {
         assert!(!kind_ours(&st, "web", 7897));
     }
     #[test]
+    fn terminal_env_strip_and_previous_restore_rules() {
+        let sig = |p: u64| format!("export http_proxy=http://127.0.0.1:{} https_proxy=http://127.0.0.1:{} all_proxy=socks5://127.0.0.1:{} no_proxy=localhost,127.0.0.1,*.local", p, p, p);
+        // 多组标记块 + 用户内容保留
+        let txt = format!("export A=1\n{}\n{}\n{}\nexport B=2\n{}\n{}\n{}\n", MARK, sig(47617), MARK_END, MARK, sig(47617), MARK_END);
+        assert_eq!(strip_terminal_env_block(&txt), "export A=1\nexport B=2\n");
+        // 缺 END 的残缺块：只删签名行，后面用户内容不吞
+        let txt = format!("export A=1\n{}\n{}\nexport B=2\n", MARK, sig(47617));
+        assert_eq!(strip_terminal_env_block(&txt), "export A=1\nexport B=2\n");
+        // 孤儿 END + 只剩签名行（旧端口残留）
+        let txt = format!("{}\n{}\nexport A=1\n", MARK_END, sig(47617));
+        assert_eq!(strip_terminal_env_block(&txt), "export A=1\n");
+        // 用户自己单变量行不误删；接管前签名行豁免保留
+        let user = "export http_proxy=http://127.0.0.1:7897\n";
+        assert_eq!(strip_terminal_env_block(user), user);
+        let prev = sig(7897);
+        let txt = format!("{}\n{}\n{}\n{}\n", prev, MARK, sig(47617), MARK_END);
+        assert_eq!(strip_terminal_env_block_except(&txt, &[prev.clone()]), format!("{}\n", prev));
+        // 还原判定：未启用/本软件端口不还原，非本机启用项可还原
+        assert!(previous_proxy_restorable(&json!({"enabled":false,"host":"127.0.0.1","port":7897}), 47617).is_none());
+        assert!(previous_proxy_restorable(&json!({"enabled":true,"host":"127.0.0.1","port":47617}), 47617).is_none());
+        assert_eq!(previous_proxy_restorable(&json!({"enabled":true,"host":"192.168.1.1","port":8080}), 47617), Some(("192.168.1.1".to_string(), 8080)));
+        assert_eq!(parse_bypass_domains("localhost\n127.0.0.1\n*.local\n"), vec!["localhost", "127.0.0.1", "*.local"]);
+        assert!(parse_bypass_domains("There aren't any bypass domains set on Wi-Fi.\n").is_empty());
+    }
+    #[test]
     fn helper_status_parser_rejects_malformed_protocol() {
         let hash = "a".repeat(64);
         assert_eq!(parse_tun_helper_status(&format!("stopped v4 {}", hash)).unwrap(), (4, hash.clone()));
@@ -603,7 +628,10 @@ mod tests {
     #[test]
     fn stale_core_pid_match_only_accepts_own_mihomo() {
         // P0-006：PID 复用或外部 mihomo（Clash Verge / V1）不得被当成自己的残留内核回收
-        assert!(is_own_core_cmdline("/Users/x/Library/Application Support/VueClashMimoV1/mihomo -d /Users/x/App/v2"));
+        // 正例须与真实启动一致：内核以 `-d <数据目录>/mihomo` 启动（数据目录改名后仍为 VueClashMimoV1）
+        assert!(is_own_core_cmdline("/Users/x/Library/Application Support/VueClashMimoV1/mihomo/mihomo-darwin-arm64 -d /Users/x/Library/Application Support/VueClashMimoV1/mihomo"));
+        assert!(is_own_core_cmdline("/Library/PrivilegedHelperTools/com.guoyuan.vueclashmimo.gptv1.kernel -d /Users/x/Library/Application Support/VueClashMimoV1/mihomo"));
+        assert!(!is_own_core_cmdline("/Users/x/Library/Application Support/VueClashMimoV1/mihomo -d /Users/x/App/v2"));
         assert!(!is_own_core_cmdline("/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo -d /tmp/cv"));
         assert!(!is_own_core_cmdline("/Users/x/.config/VueClashMimo/mihomo -d /Users/x/.config/VueClashMimo"));
         assert!(!is_own_core_cmdline("/usr/bin/other-process"));
@@ -820,8 +848,8 @@ mod tests {
     fn helper_integrity_flags_match_real_field_semantics() {
         let ok_file = json!({"exists": true, "isFile": true, "isSymlink": false, "rootOwned": true,
             "groupOrOtherWritable": false, "worldWritable": false});
-        // 正常 v4：已安装、干净、安全、无待升级原因
-        let (installed, hc, kc, hs, ks, reasons) = helper_integrity_flags(&ok_file, &ok_file, Some(4), true, true);
+        // 正常 v5：已安装、干净、安全、无待升级原因
+        let (installed, hc, kc, hs, ks, reasons) = helper_integrity_flags(&ok_file, &ok_file, Some(5), true, true);
         assert!(installed && hc && kc && hs && ks && reasons.is_empty(), "{:?}", reasons);
         // 真机验收场景：文件存在但 sudo 读不到版本（旧 v1/sudoers 不匹配）、内核哈希不一致、sudoers 非最小权限
         let (installed, _, _, _, _, reasons) = helper_integrity_flags(&ok_file, &ok_file, None, false, false);
@@ -830,7 +858,7 @@ mod tests {
         assert!(reasons.iter().any(|r| r.contains("sudoers")) && reasons.iter().any(|r| r.contains("SHA-256")));
         // 仅旧版本号
         let (_, _, _, _, _, reasons) = helper_integrity_flags(&ok_file, &ok_file, Some(1), true, true);
-        assert!(reasons.iter().any(|r| r.contains("不是 v4")), "{:?}", reasons);
+        assert!(reasons.iter().any(|r| r.contains("不是 v5")), "{:?}", reasons);
         // 未安装：不报升级
         let missing = json!({"exists": false, "isFile": false, "isSymlink": false, "rootOwned": false,
             "groupOrOtherWritable": false, "worldWritable": false});
@@ -839,7 +867,7 @@ mod tests {
         // 异常文件：symlink / 非 root / 组或其他可写
         let bad = json!({"exists": true, "isFile": false, "isSymlink": true, "rootOwned": false,
             "groupOrOtherWritable": true, "worldWritable": true});
-        let (installed, hc, kc, hs, ks, reasons) = helper_integrity_flags(&bad, &ok_file, Some(4), true, true);
+        let (installed, hc, kc, hs, ks, reasons) = helper_integrity_flags(&bad, &ok_file, Some(5), true, true);
         assert!(installed && !hc && kc && !hs && ks, "helper 异常、kernel 正常应分别判定");
         assert!(reasons.iter().any(|r| r.contains("属主")), "{:?}", reasons);
     }

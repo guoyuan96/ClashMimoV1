@@ -126,7 +126,7 @@ fn fetch_subscription(url: &str) -> Result<(String, String), String> {
 /// 解析 subscription-userinfo 头（upload/download/total/expire，字节/秒）。
 /// 纯函数可单测；负数/非数字按 0，remaining 不为负；无头时全 0（界面显示 0，不假装有额度）。
 fn parse_subscription_userinfo(userinfo: &str) -> Value {
-    let mut get = |key: &str| -> f64 {
+    let get = |key: &str| -> f64 {
         userinfo.split(';').filter_map(|kv| kv.split_once('='))
             .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
             .and_then(|(_, v)| v.trim().parse::<f64>().ok())

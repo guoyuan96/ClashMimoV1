@@ -161,7 +161,7 @@ const FORBIDDEN_CONFIG_KEYS: &[&str] = &[
     "external-controller", "external-controller-tls", "external-controller-unix",
     "external-ui", "external-ui-url", "external-ui-name", "secret", "tun", "listeners",
     "proxies", "proxy-groups", "rules", "proxy-providers", "rule-providers",
-    "authentication", "skip-auth-prefixes", "script", "geox-url", "tls",
+    "authentication", "skip-auth-prefixes", "script", "geox-url", "tls", "tunnels", "<<",
 ];
 fn is_forbidden_config_key(key: &str) -> bool {
     let norm = key.trim().to_ascii_lowercase().replace('_', "-");
@@ -190,7 +190,17 @@ fn find_forbidden_config_key(v: &Value, path: &str) -> Option<String> {
 // 应用已保存的 globalMerge / kernelConfigOverride 前剔除顶层危险键：
 // 旧版本存下的危险内容在启动/热重载时也不能生效（保存入口另行拒绝并报错）。
 fn strip_forbidden_config_keys(o: &mut Map<String, Value>) {
+    // 递归剔除：顶层与任意嵌套层级的危险键（含 tunnels 与 YAML 合并键 <<）都不许生效，
+    // 防旧存量用嵌套/合并键把 listeners/tunnels 塞进内核配置。
     o.retain(|k, _| !is_forbidden_config_key(k));
+    for v in o.values_mut() { strip_forbidden_config_value(v); }
+}
+fn strip_forbidden_config_value(v: &mut Value) {
+    match v {
+        Value::Object(o) => strip_forbidden_config_keys(o),
+        Value::Array(a) => { for item in a { strip_forbidden_config_value(item); } }
+        _ => {}
+    }
 }
 /// 配置权威字段（P1）：这些字段只由应用生成（infra_config + 订阅生成的
 /// proxies/proxy-groups/rules），globalMerge / kernelConfigOverride 无论写什么，
@@ -211,7 +221,7 @@ fn restore_authoritative_config(o: &mut Map<String, Value>, authoritative: &Map<
         }
     }
     // 监听/外部 UI 类一律不许用户配置新增（黑名单已剔，这里再兜底删）
-    for key in ["listeners", "external-ui", "external-ui-url", "external-ui-name",
+    for key in ["listeners", "tunnels", "<<", "external-ui", "external-ui-url", "external-ui-name",
                 "external-controller-tls", "external-controller-unix"] {
         o.remove(key);
     }
@@ -263,7 +273,7 @@ fn infra_config(state: &Value) -> Result<Value, String> {
         "direct-nameserver-follow-policy":false,
         "fallback-filter":{"geoip":true,"geoip-code":"CN","ipcidr":["240.0.0.0/4","0.0.0.0/32"],"domain":["+.google.com","+.facebook.com","+.youtube.com"]},
         "fake-ip-filter":["*.lan","*.local","*.arpa","time.*.com","ntp.*.com","+.market.xiaomi.com","localhost.ptlogin2.qq.com","*.msftncsi.com","www.msftconnecttest.com"]},
-      "geodata-mode":true,"geo-auto-update":true,"geo-update-interval":24
+      "geodata-mode":true,"geo-auto-update":false,"geo-update-interval":24
     }))
 }
 fn build_config(shared: &SharedState) -> Result<Value, String> {
@@ -408,6 +418,37 @@ fn core_bin(app: &Option<AppHandle>) -> PathBuf {
     // 兜底也绝不回桌面源码路径：指向数据目录不存在的内核，错误如实暴露
     data_dir().join("mihomo").join(name)
 }
+/// 运行时 geo 固定校验（审计修复）：与 scripts/fetch-core.mjs 同一固定 commit/哈希。
+/// 内核 geo-auto-update 已关、geo-update 通道不再触发内核联网下载；数据目录里的
+/// geo 文件每次写配置前复检 SHA-256，不符（旧版自动更新/被换）就用包内已验文件原子替换，
+/// 包内文件本身哈希不符或缺失且现有文件也不符时报错，绝不使用未校验的 geo。
+const PINNED_GEO: [(&str, &str); 2] = [
+    ("geoip.dat", "ee2eef2e340ee28729eb2a81929e20fc4662a98151f893f1a04bf4b275606ffc"),
+    ("geosite.dat", "5a67d1b24133ff2ca10a90297c80f4bc57cbb0d8363efe05b22a361f355011fd"),
+];
+fn file_sha256_hex(path: &Path) -> Option<String> {
+    std::fs::read(path).ok().map(|b| crate::security::sha256_hex(&b))
+}
+fn ensure_pinned_geo_files(app: &Option<AppHandle>, dir: &Path) -> Result<(), String> {
+    for (name, expected) in PINNED_GEO {
+        let dest = dir.join(name);
+        if file_sha256_hex(&dest).as_deref() == Some(expected) { continue; }
+        let mut candidates: Vec<PathBuf> = dev_core_dir().map(|d| d.join("geo").join(name)).into_iter().collect();
+        if let Some(app) = app {
+            if let Ok(res) = app.path().resource_dir() { candidates.push(res.join("core").join("geo").join(name)); }
+        }
+        let src = candidates.into_iter().find(|p| file_sha256_hex(p).as_deref() == Some(expected))
+            .ok_or_else(|| format!("Geo 数据库 {} 与固定版本 SHA-256 不符且包内无已校验副本，已拒绝使用未校验文件（请重新打包或运行 node scripts/fetch-core.mjs）", name))?;
+        let tmp = dir.join(format!("{}.tmp-{}", name, std::process::id()));
+        std::fs::copy(&src, &tmp).map_err(|e| format!("Geo 数据库 {} 恢复失败：{}", name, e))?;
+        if file_sha256_hex(&tmp).as_deref() != Some(expected) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Geo 数据库 {} 恢复后 SHA-256 仍不符，已拒绝使用", name));
+        }
+        std::fs::rename(&tmp, &dest).map_err(|e| format!("Geo 数据库 {} 落盘失败：{}", name, e))?;
+    }
+    Ok(())
+}
 fn write_config(shared: &SharedState) -> Result<PathBuf, String> {
     let _tx = crate::config_tx::lock_tx();
     write_config_unlocked(shared)
@@ -418,16 +459,8 @@ fn write_config_unlocked(shared: &SharedState) -> Result<PathBuf, String> {
     let app = { let sh = lock_bg(&shared); sh.ui.app.clone() };
     let dir = data_dir().join("mihomo");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // Geo 数据库随包带
-    for f in ["geoip.dat", "geosite.dat"] {
-        let dest = dir.join(f);
-        if dest.exists() { continue; }
-        let mut candidates: Vec<PathBuf> = dev_core_dir().map(|d| d.join("geo").join(f)).into_iter().collect();
-        if let Some(app) = &app {
-            if let Ok(res) = app.path().resource_dir() { candidates.push(res.join("core").join("geo").join(f)); }
-        }
-        for src in candidates { if src.exists() { let _ = std::fs::copy(&src, &dest); break; } }
-    }
+    // Geo 数据库随包带且固定校验：现有文件哈希不符就恢复包内已验副本（见 ensure_pinned_geo_files）
+    ensure_pinned_geo_files(&app, &dir)?;
     // 配置事务（抄 Clash Verge executor）：生成→写临时文件→mihomo -t 校验→
     // 原子落盘（旧配置备份 .bak）。校验不过旧配置原样不动，内核继续跑旧的，永不写坏。
     // 二进制不存在时绝不跳过校验提交配置（2026-12-23 扫描修复）：直接报错，旧 config.yaml 原样保留
@@ -659,15 +692,20 @@ mod forbidden_config_key_tests {
         assert_eq!(find_forbidden_config_key(&json!({"dns": {"listeners": []}}), "").as_deref(), Some("dns.listeners"));
         assert_eq!(find_forbidden_config_key(&json!({"a": [{"External_UI": "x"}]}), "").as_deref(), Some("a[0].External_UI"));
         assert_eq!(find_forbidden_config_key(&json!({"secret": "x"}), "").as_deref(), Some("secret"));
+        assert_eq!(find_forbidden_config_key(&json!({"tunnels": []}), "").as_deref(), Some("tunnels"));
+        assert_eq!(find_forbidden_config_key(&json!({"hosts": {"<<": {"tunnels": []}}}), "").as_deref(), Some("hosts.<<"));
         // 正常 merge 内容（dns/hosts/sniffer 等）不误伤
         assert_eq!(find_forbidden_config_key(&json!({"dns": {"nameserver": ["https://223.5.5.5/dns-query"]}, "hosts": {"a.com": "1.2.3.4"}}), ""), None);
     }
     #[test]
     fn strip_removes_only_forbidden_top_level() {
-        let mut o = json!({"listeners": [], "external-ui": "x", "dns": {"enable": true}, "mode": "rule"})
+        let mut o = json!({"listeners": [], "tunnels": [], "external-ui": "x", "dns": {"enable": true, "listeners": []},
+            "hosts": {"<<": {"a.com": "1.2.3.4"}, "b.com": "5.6.7.8"}, "mode": "rule"})
             .as_object().cloned().unwrap();
         strip_forbidden_config_keys(&mut o);
-        assert!(!o.contains_key("listeners") && !o.contains_key("external-ui"));
+        assert!(!o.contains_key("listeners") && !o.contains_key("tunnels") && !o.contains_key("external-ui"));
+        assert!(o["dns"].get("listeners").is_none() && o["hosts"].get("<<").is_none());
+        assert_eq!(o["hosts"]["b.com"], "5.6.7.8");
         assert!(o.contains_key("dns") && o.contains_key("mode"));
     }
     #[test]

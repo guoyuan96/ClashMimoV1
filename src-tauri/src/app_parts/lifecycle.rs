@@ -124,6 +124,10 @@ pub fn run() {
                     sh.runtime.run.mark_proxy_yielded(other);
                     sh.ui.proxy_cache = None;
                 }
+                // 启动核对终端注入：系统代理仍由本软件接管（残留租约重建）就按当前端口刷新注入、清旧端口残留；
+                // 未接管（含 TUN 单独开启、其他软件占用）就清掉上次崩溃/强杀残留的注入并还原接管前行。
+                let env_note = if ours { set_terminal_env(&s3, true) } else { set_terminal_env(&s3, false) };
+                push_log(&s3, &format!("启动终端注入核对（系统代理{}）：{}", if ours { "本软件接管中" } else { "未接管" }, env_note));
                 let tun_on = lock_bg(&s3).state.get("tun").and_then(|v| v.as_bool()).unwrap_or(false);
                 // 内核常驻（抄 Clash Verge）：有订阅就起内核，系统代理/TUN 开关只改指向/配置
                 match ensure_core(&s3) {
@@ -186,14 +190,34 @@ pub fn run() {
         });
 }
 fn cleanup(shared: &SharedState) {
-    {
+    // 退出还原接管前网络配置：终端注入先同步清（快，不等 networksetup/停内核，超时也不残留 47617）、
+    // TUN 意愿置关并落盘（停内核撤 utun/路由，下次启动不自动恢复 TUN）、
+    // 系统代理在并行线程里按租约还原接管前原值（接管前死端口只关闭不还原）。
+    let tun_was_on = {
         let mut sh = lock_bg(&shared);
         if sh.runtime.quitting { return; }
         sh.runtime.quitting = true;
         finalize_traffic(&mut sh);
         save_traffic(&mut sh, true);
+        let t = sh.state.get("tun").and_then(|v| v.as_bool()).unwrap_or(false);
+        if t {
+            if let Some(o) = sh.state.as_object_mut() { o.insert("tun".into(), json!(false)); }
+            sh.runtime.run.tun = false;
+        }
+        t
+    };
+    if tun_was_on {
+        let sh = lock_bg(shared);
+        persist_after_unlock(shared, sh, "exit restore tun off");
+        push_log(shared, "退出还原：TUN 已置关并落盘（停内核撤虚拟网卡/分流路由）");
     }
-    // 清理最多等 8 秒：关系统代理（只关指向本软件的，不还原失效快照）与停内核**并行**。
+    let env_note = set_terminal_env(shared, false);
+    if env_note.contains("失败") {
+        push_log(shared, &format!("level=error 退出还原终端注入失败：{}", env_note));
+    } else {
+        push_log(shared, &format!("退出还原终端注入：{}", env_note));
+    }
+    // 清理最多等 8 秒：关系统代理并还原接管前原值（只处理仍指向本软件的项）与停内核**并行**。
     // 旧写法串行先 networksetup 后 stop_core，多网卡服务时 networksetup 可能吃满 8 秒，stop_core 还没发出
     // 进程就退出，留下孤儿 root 内核占 47617/19092。两件事互不依赖，并行后最慢一项完成即可。
     let shared2 = shared.clone();

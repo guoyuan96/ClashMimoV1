@@ -1,11 +1,12 @@
 {
-  "name": "vue-clash-mimo-v1-gpt",
+  "name": "clash-mimo-v1",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "VueClashMimo V1 (Tauri + Rust + Vue)",
+  "description": "ClashMimoV1 (Tauri + Rust + Vue)",
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && node scripts/sign-hot-update.mjs --if-key renderer-dist",
+    "sign:hot": "node scripts/sign-hot-update.mjs renderer-dist",
     "dev": "vite",
     "pack": "node scripts/fetch-core.mjs && tauri build",
     "preview": "vite preview",

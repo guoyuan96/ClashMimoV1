@@ -148,7 +148,7 @@ fn tail_redacted_file(path: &Path, max_bytes: u64, max_lines: usize) -> Value {
 fn sanitize_diagnostics_state(state: &Value) -> Value {
     let subs_list: Vec<Value> = subs(state).iter().map(|s| {
         let mut o = sanitize_sub(s);
-        if let Some(m) = o.as_object_mut() { m.remove("url"); m.remove("raw"); }
+        if let Some(m) = o.as_object_mut() { m.remove("url"); m.remove("urlEnc"); m.remove("raw"); }
         o
     }).collect();
     let len_of = |k: &str| state.get(k).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
@@ -225,7 +225,7 @@ fn helper_integrity_flags(helper_file: &Value, kernel_file: &Value, version: Opt
     let mut reasons: Vec<&'static str> = Vec::new();
     if installed {
         if version.is_none() { reasons.push("无法通过当前 sudoers 读取助手状态/版本（可能是旧版 v1 或 sudoers 非最小权限）"); }
-        else if version != Some(4) { reasons.push("助手版本不是 v4"); }
+        else if version != Some(5) { reasons.push("助手版本不是 v5"); }
         if !kernel_hash_match { reasons.push("root 内核副本与应用内核 SHA-256 不一致"); }
         if !helper_clean || !kernel_clean || !helper_secure || !kernel_secure { reasons.push("助手/内核文件属主、权限或类型异常"); }
         if !sudoers_ok { reasons.push("sudoers 规则不是最小权限（应为 start/stop/status 三条命令）"); }
@@ -254,11 +254,11 @@ fn helper_integrity_report(shared: &SharedState) -> Value {
     let _ = (helper_clean, kernel_clean);
     let upgrade_required = installed && !reasons.is_empty();
     let summary = if !installed {
-        "未安装 TUN 特权助手（开启 TUN 时首次安装，会校验 v4 与内核 SHA-256）".to_string()
+        "未安装 TUN 特权助手（开启 TUN 时首次安装，会校验 v5 与内核 SHA-256）".to_string()
     } else if upgrade_required {
         format!("TUN 特权助手需要校验/升级：{}", reasons.join("；"))
     } else {
-        format!("TUN 特权助手 v4 正常：sudoers 最小权限，root 内核副本 SHA-256 与应用内核一致（{}…）", &app_hash[..12.min(app_hash.len())])
+        format!("TUN 特权助手 v5 正常：sudoers 最小权限，root 内核副本 SHA-256 与应用内核一致（{}…）", &app_hash[..12.min(app_hash.len())])
     };
     json!({
         "installed": installed, "version": version, "upgradeRequired": upgrade_required,

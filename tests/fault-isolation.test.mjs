@@ -6,8 +6,8 @@ import { invokeWithTimeout } from '../src/ipc-client.js'
 test('state contract rejects default-like or malformed payloads instead of treating them as observed state', () => {
   assert.throws(() => validateStateSnapshot(null), /不是对象/)
   assert.throws(() => validateStateSnapshot({ running: false }), /coreRunning/)
-  assert.throws(() => validateStateSnapshot({ running: false, coreRunning: false, tun: false, subscriptions: [], mode: 'rule', port: 0 }), /port/)
-  const valid = { running: false, coreRunning: false, tun: false, subscriptions: [], mode: 'rule', port: 47617 }
+  assert.throws(() => validateStateSnapshot({ running: false, coreRunning: false, tun: false, subscriptions: [], mode: 'rule', port: 0, runState: { proxyState: 'off', tun: false, effectiveProxy: false, effectiveTun: false } }), /port/)
+  const valid = { running: false, coreRunning: false, tun: false, subscriptions: [], mode: 'rule', port: 47617, runState: { proxyState: 'off', tun: false, effectiveProxy: false, effectiveTun: false } }
   assert.equal(validateStateSnapshot(valid), valid)
 })
 

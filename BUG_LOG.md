@@ -1,10 +1,59 @@
+## 2026-12-27 未签名发布准备：第三方许可随包/文档实体化/发布说明
+- 决定：不买开发者账号，不签名不公证，未签名发布，右键打开说明写进 RELEASE_NOTES.md；DMG 打包与 GitHub Release 步骤见 docs/RELEASE.md。
+- 第三方许可：新增 licenses/THIRD_PARTY_NOTICES.md + licenses/GPL-3.0.txt（mihomo v1.19.35 与 geo 数据 GPL-3.0、固定 commit/哈希），tauri.conf.json resources 加入 LICENSE/RELEASE_NOTES/licenses，打包后在 Contents/Resources/。
+- 文档断链：docs/engineering 01/04/05/06/07/08/09 与 docs 两篇原为工程外符号链接，实体化入仓加历史标注，相对链接全量核对无断链；旧符号链接移废纸篓可恢复。
+- Git 准备：VM 模拟 git add 77 文件，无备份/状态/密钥/内核混入；Mac 本地提交与推送需用户终端执行（命令见 docs/RELEASE.md）。
+- 验证：Node 测试 90 项 89 过 1 跳过 0 失败（新增未签名发布契约测试）。未打包、未真机、未签名公证（按决定不做）；真机接管/TUN 零密码/长测仍未验。
+
+## 2026-12-27 strip_terminal_env_block 测试引用编译失败
+- 现象：cargo test 报 cannot find function `strip_terminal_env_block`（app.rs 测试四处）。根源：清 warning 时删了包装函数，核对漏了 #[cfg(test)] 测试调用。修复：proxy_system.rs 恢复 #[cfg(test)] 包装（转调 strip_terminal_env_block_except 空 preserve），正式构建不编译、不产生 dead_code 警告。备份 proxy_system.rs.bak-20261227-testwrapper，已同步 Mac 并回读确认；Mac 重跑打包命令验证。
+
+## 2026-12-27 审计缺口前四项修复 + Git 收尾
+- 配置合并漏 tunnels/合并键 <<：加入黑名单，保存递归拒绝、已存配置递归剔除、权威回填兜底删除。
+- 运行时 geo 未校验：geo-auto-update 关，geo-update 不再联网下载 latest，固定 SHA-256 复检/恢复包内副本，写配置前复检。
+- TUN 助手自检恒异常：diagnostics 期望 v4 与助手 v5 不一致，同步 v5。
+- 热更新白名单泄露面大：18→8 低敏通道，原始日志/诊断/连接/规则/出口IP/本机网络只许打包界面；state 不再下发 globalMerge/globalScript/kernelConfigOverride 原文；devUrl 5174 口径统一。
+- Git 收尾：.gitignore 补 *.bak*/备份目录/状态密钥文件，工程文档口径更新 ClashMimoV1，日志页 V2 文案修正。备份 *.bak-20261227-auditfix。Node 全量 89 项 88 过 1 跳过；Rust 编译/打包/真机未验（VM 无 cargo）。
+
+## 2026-12-27 清两个编译 warning
+- probe_network.rs:129 `let mut get` 去 mut（闭包不改捕获）；proxy_system.rs 删除未用包装函数 strip_terminal_env_block（调用方都用 strip_terminal_env_block_except，核对无引用）。备份 *.bak-20261227-warnings。Mac 重跑打包命令验证 warning 消失。
+
+## 2026-12-27 Rust测试 stale_core_pid_match 正例路径写错
+- 现象：cargo test 68过1失败，stale_core_pid_match_only_accepts_own_mihomo 断言 is_own_core_cmdline(".../VueClashMimoV1/mihomo -d /Users/x/App/v2") 为真。根源：函数精确锚定 `-d <数据目录>/mihomo`（真实启动形态，数据目录改名后仍 VueClashMimoV1），测试正例 -d 写成无关目录，函数拒绝是对的，断言写错。修复：正例改真实形态（普通内核+root助手内核两条），原错误形态改负例。备份 app.rs.bak-20261227-stalepid。VM 独立抽取函数+全部断言 rustc 运行全过；VM 全量 cargo test 跑不了（Linux缺gdk-3.0、darwin交叉缺macOS编译器），Mac 重跑打包命令验证。
+
+## 2026-12-27 core_tun.rs:308 编译错误 secure_path 引号未转义
+- 现象：prefix `sbin` is unknown / expected `,` found `/`。根源：format! 字符串内 secure_path="..." 双引号未转义，字符串提前结束。修复：改 \" 转义，备份 core_tun.rs.bak-20261227-quote，同步 Mac。VM 无 cargo 未跑 cargo check，Mac 重跑打包命令验证。
+
+## 2026-12-27 VM全量npm test修到全过（88项87过1跳过0失败）
+- 工程同步VM组装跑全量，初79过8失败，逐个对齐：fault-isolation补runState、并行还原文案、死快照断言改previous_proxy_restorable、关闭只处理文案、租约判断新写法、IPC文档补connections/close-connection、终端备份新写法、run_snap改snapshot_with。改tests/unit.test.mjs、tests/fault-isolation.test.mjs、docs/engineering/02_IPC_API_CONTRACT.md并同步回Mac，备份.bak-20261227-vmfix。
+
+## 2026-12-27 测试正则残留三处（506/704/1050）
+- 根源：源码已改（rollback 新增 previous、权威字段抽常量、终端读 rc 改 match 跳过），测试正则未同步；1050 全文 doesNotMatch 被 traffic.log 读取同名变量误伤。修复：三处断言对齐源码，1050 收窄到 set_terminal_env 函数体并加失败跳过断言；全量搜旧名/旧端口无残留。备份 tests/unit.test.mjs.bak-20261227-regexalign，语法通过，完整 npm test 需 Mac 重跑。
+
+## 2026-12-27 app.rs 拆分核对：lock_data 零调用（data 域未真正拆出）
+- 核对结论：app.rs 业务已拆完 15 个 app_parts 领域模块（include 同模块展开，行为不变，清单见 README 同日条）；Shared 四把领域锁 data3/runtime13/stats9/ui13 字段齐全，SharedState=Arc<Shared>，无 Arc<Mutex<Shared>>、无旧裸字段访问，lock/lock_recover 锁序同为 data->runtime->stats->ui；shared.lock() 全锁仅剩 bridge/ipc_dispatch/state_persist 的 fail-closed/跨域快照（dispatch 入口、state 查询、状态提交/恢复、panic 回滚快照），属设计保留、非单锁残留。
+- 发现的问题：lock_data 定义了却零调用——data 域热路径仍全锁四域，且私有未用函数会触发 dead_code 警告，与「四锁完整」口径不符。修复：纯 data 读 state_port 改 shared.lock_data()，返回值与行为不变；lock_runtime/lock_stats/lock_ui 调用数 57/5/16 不变。
+- 防回归：tests/unit.test.mjs 四锁断言强化（include 15 清单/顺序+磁盘对应、四锁字段/字段数、双全锁锁序、四单域锁定义且各有真实调用、state_port 只锁 data、无裸字段、shared.lock() 文件白名单）。备份各 `.bak-20261227-splitverify`。VM 独立抽取新用例 1/1 通过、语法检查通过；完整 npm/cargo/打包/真机未跑（VM 无 cargo、Mac 无终端权限），打包时在 Mac 验证。
+
+## 2026-12-27 TUN 助手专项审计（sudoers/只认本app配置/路径穿越/命令注入）已修复 v5
+- 问题：①sudoers 用户名取 `$USER` 环境变量，可伪造为 `ALL` 写进 sudoers，变成全体本地用户免密 root 助手；②助手认领/停止用子串 `VueClashMimoV1/mihomo` 匹配命令行，任意 root 进程命令行含该子串（如编辑器打开本应用配置、其他用户同名应用内核）会被误认领/误杀；③脚本裸 `cat`/`rm` 依赖 PATH，参数个数不校验；④只校验数据/配置/日志三级目录，home/Library/Application Support 父目录符号链接可把 root 内核配置目录引到别处，`config.yaml` 本身符号链接不校验，home 含空格被 awk 截断；⑤旧助手 v1/v2 带路径参数协议仍保留（调用方可传任意可执行文件/目录），v4 旧助手在 TUN 关时仍以 root 常驻；⑥Rust 残留回收 `is_own_core_cmdline` 同为子串匹配可误杀。
+- 修复：助手 v5（详见 README 同日条）：sudoers 精确三子命令 + Defaults env_reset/!setenv/secure_path，用户名只认 `id -un` 且拒绝 root/ALL；固定 PATH/umask、参数恰为 1、绝对路径命令；逐级父目录+config.yaml 属主/符号链接/组其他可写校验，home 拒绝 `..`；认领/停止/回收精确锚定 `<内核> -d <本用户配置目录>`；删旧带参协议，TUN 关时旧助手不 root 常驻、开 TUN 升级输一次密码。前端拆 EditorModal + styles/app.css（行为不变，逐字搬移）。备份 `.bak-20261227-tunhelper5`/`-appsplit`。VM 模拟验证通过（脚本语法、visudo、精确匹配、符号链接/ALL/root/注入拒绝、SFC 编译）；未打包未真机验证，升级后首次开 TUN 需输一次管理员密码属预期。残余：root 内核解析本用户可写配置为设计取舍；应用未签名公证，安装助手前须确认应用来源。
+
+## 2026-12-27 终端注入残留 47617 + 退出不还原接管前配置
+- 根源：退出 cleanup 只并行关系统代理/停内核，终端注入靠 stop_system_proxy_only 顺带清，线程失败/8 秒超时就残留 .zshrc/.bashrc 的 47617；标记块缺 END 时旧剥离直接放弃残留；只剩签名行认不出；读 rc 失败按空文件覆盖有截空风险；关 TUN 不核对注入；启动不核对残留；接管前系统代理/bypass/终端行无快照，关闭/退出只关闭不还原，TUN 意愿落盘导致下次启动自动恢复。
+- 修复：见 README 同日条。退出先同步清终端、TUN 置关落盘、系统代理按租约快照还原接管前原值（死端口只关闭）；关系统代理无条件清终端注入并还原接管前终端行；关 TUN（系统代理未开）清注入；启动按接管状态刷新/清残留。备份 .backup-20261227-terminal/。Rust+JS 测试新增覆盖。未打包、未真机验证。
+
+## 2026-12-27 应用改名 ClashMimoV1（非 bug，身份变更记录）
+- productName/title/index title/App.vue 文案统一 ClashMimoV1，产物 ClashMimoV1.app；package/Cargo name 改 clash-mimo-v1，lib 改 clash_mimo_v1_lib。数据目录 VueClashMimoV1、identifier com.guoyuan.vueclashmimo.gptv1、端口、GitHub 仓库名均不变，避免丢订阅/设置。
+- 注意：改 Cargo package/lib 名后首次打包会全量重编 Rust；桌面旧 VueClashMimoV1.app 不会被新包覆盖，需手动删除，Cmd+Q 旧版再开新版。备份各文件 .bak-20261227-rename。未实际打包、未真机验证。
+
 ## 2026-12-27 TUN 设置（参考 ClashVerge 参数）
 - 设置页新增「TUN 设置」：堆栈 System/gVisor/Mixed/MIPS（默认 Mixed）、DNS 模式 Auto/Disabled/Native/Hijack（默认 Hijack）、虚拟网卡名称自定义（默认 utun）、自动设置全局路由开、严格路由关、自动选择流量出口接口开、DNS 劫持 any:53、MTU 1500。
 - 保存走 settings 通道逐项白名单校验（网卡名/MTU 576–9000/DNS 劫持 host:port），非法报错不保存；保存后热重载内核配置。
 - 配置生成 infra_config 读 state.tunSettings，非法值回落默认。DNS 模式映射：Hijack/Auto 劫持 any:53，Native 不劫持，Disabled 关内核 DNS 且不劫持。
 - 备份：各文件 .bak-20261227-tunsettings。测试新增 TUN 参数断言。未真机验证：MIPS 堆栈内核是否支持、改参数后 TUN 实际接管。
 
-# VueClashMimo V1 错误日志
+# ClashMimoV1 错误日志
 
 ## 2026-12-27 系统代理关闭慢、TUN 要密码
 - 根源：关闭串行 9 次 networksetup（读3+关3+回读3）；本机未装 gptv1 助手（只有旧 V2 助手），首次 TUN 必须授权安装，且旧逻辑内核哈希不同会重复要求授权。
@@ -645,3 +694,11 @@
 - 改动：RunState verdict 裁决出口、配置权威字段回填、设置 effects 表、订阅自动更新循环+用量字段、连接页（connections/close-connection 两通道）、日志 log-batch 批量推送、format.js 抽分。备份 `.backup-20261227-p1p2/`。
 - 已知取舍/风险：① globalMerge 改 dns/sniffer/mode/log-level 等权威字段生成时被回填、不生效（hosts 等保留）；② 旧订阅无 updatedAt 时启动约 1 分钟后自动补更新一次；③ 日志推送只覆盖应用日志，内核 stdout 行仍靠轮询，推送与轮询之间可能短暂重复显示（轮询校准后消失）；④ effects 按提交值与旧值比较，非法 logLevel 等校验失败时可能多触发一次无害热重载；⑤ 连接页关闭连接只许打包界面，热更新界面点关闭会报 FORBIDDEN。
 - 未验证（VM 无 cargo、不能操作 Mac 终端）：完整 npm test、cargo test/check、打包、真机点测（连接页真实连接、自动更新到点触发、日志推送、设置间隔保存、权威字段回填后内核 -t 校验）全部未跑。打包命令见汇报；打包前先 Cmd+Q 旧进程。
+
+## 2026-12-27 热更新无签名 + 订阅 URL 明文落盘（已修复）+ 工程目录改名
+
+- 问题一：热更新界面无签名，谁能写数据目录 `renderer-dist` 谁就能让应用加载任意界面（虽有 IPC 分级白名单，只读数据仍可读、界面可被仿冒）。修复：Ed25519 签名清单 `hot-manifest.json`/`hot-manifest.sig`，公钥内置 `security.rs`，私钥只在本机 `~/.clash-mimo-v1-hot-signing.pem`（项目外、签名脚本收紧 0600）；启动/轮询/逐请求验签+逐文件 SHA-256，签名不对拒绝加载并回打包界面（tauri://localhost / Windows https://tauri.localhost），签好后轮询自动恢复。`npm run build` 自动签名（--if-key），`npm run sign:hot` 手动签，`--init-key` 轮换（换公钥后须重新打包）。当前 renderer-dist 已签名 9 文件。IPC 分级白名单不变。
+- 问题二：订阅 URL（含 token）明文存 `state.json`，文件被拷走/同步/备份即泄漏。修复：落盘统一变换（state_store::save_atomic，所有写路径覆盖）为 ChaCha20-Poly1305 密文 `urlEnc`，密钥数据目录 `state-key.bin`（0600、自动生成）；读盘解密回内存明文；旧明文首次启动自动迁移（主文件写回加密、旧主文件进 .bak 前先加密、已有 .bak 明文原地 scrub）；密钥丢失/密文被改时保留 urlEnc 并逐条报错、不删数据、不造空 URL；界面/诊断脱敏丢 urlEnc。残余风险：同用户进程可同时读密钥与 state.json，非本机隔离；丢 state-key.bin 则订阅链接不可恢复（节点 raw 仍可用），备份须带密钥文件。
+- 工程目录改名：`~/Desktop/VueClashMimoGPT` → `~/Desktop/ClashMimoV1`（目标不存在已确认）；README 当前口径与打包命令同步 `cd ~/Desktop/ClashMimoV1`、产物 `ClashMimoV1.app`；数据目录 `VueClashMimoV1` 与 identifier `com.guoyuan.vueclashmimo.gptv1` 不变。历史条目中的旧路径保留原样。
+- 顺带修复：`runstate.rs` snapshot_with 引用不存在的 core_pid（现存编译错误，cargo check 实测），改按 core_running 判 mode。
+- 备份：各改动文件 `.bak-20261227-hotsec`。验证：security 单测 4/4、state_store 新增 2 项、Node 契约 tests/security.test.mjs 3/3、Node 签→Rust 验跨语言通过、cargo check aarch64-apple-darwin --all-targets 通过（6 原有警告）。未打包/未真机：打包后验签名热更新、篡改回打包界面、state.json 只有 urlEnc 且刷新订阅正常、私钥文件权限 0600。

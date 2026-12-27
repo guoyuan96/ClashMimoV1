@@ -13,6 +13,9 @@ pub struct RuntimeDomain {
     run: RunState,
     quitting: bool,
     proxy_lease: Option<ProxyLease>,
+    // 接管前终端注入签名行（文件名, 整行）：关系统代理/退出时先清本软件注入、再还原这些行；
+    // 还原后保留记录，二次清除时豁免这些行，绝不把刚还原的接管前配置又删掉。
+    terminal_previous: Vec<(String, String)>,
     proxy_busy: bool,
     tun_learn_deadline: i64,
     config_fingerprint: u64,
@@ -71,7 +74,7 @@ impl Shared {
     fn new(state: Value, recovered_from: Vec<String>, run: RunState) -> Self {
         Self {
             data: Mutex::new(DataDomain { state, recovered_from, last_unsupported_key: String::new() }),
-            runtime: Mutex::new(RuntimeDomain { core: None, core_pid: 0, core_started_at: 0, run, quitting: false, proxy_lease: None, proxy_busy: false, tun_learn_deadline: 0, config_fingerprint: 0, core_log_offset: u64::MAX, restart_fails: 0, restart_next_at: 0 }),
+            runtime: Mutex::new(RuntimeDomain { core: None, core_pid: 0, core_started_at: 0, run, quitting: false, proxy_lease: None, terminal_previous: Vec::new(), proxy_busy: false, tun_learn_deadline: 0, config_fingerprint: 0, core_log_offset: u64::MAX, restart_fails: 0, restart_next_at: 0 }),
             stats: Mutex::new(StatsDomain { last_totals: (0, 0, 0), speed: json!({}), last_proxy_speed: None, traffic: None, traffic_dirty: false, traffic_saved_at: 0, traffic_prev: HashMap::new(), node_switch_at: 0, node_switching: false }),
             ui: Mutex::new(UiDomain { logs: Vec::new(), poll_fail_logged: false, last_callback_alert_at: 0, log_write_count: 0, app: None, net_cache: None, proxy_cache: None, last_error_log_key: String::new(), last_error_log_at: 0, log_seq: 0, log_pending: Vec::new(), log_last_emit_ms: 0, pending_focus: false }),
         }
@@ -110,6 +113,11 @@ struct ProxyLease {
     web: bool,
     secure: bool,
     socks: bool,
+    // 接管前该服务的系统代理原值（service_proxy_state_raw 的 web/secure/socks）与 bypass 域名：
+    // 关系统代理/退出程序时还原接管前状态（只还原仍指向本软件的项；接管前是本机死端口则只关闭、不还原死端口）。
+    // 启动时从残留重建的租约无此快照（Null/空），关闭时只关闭本软件项。
+    previous: Value,
+    previous_bypass: Vec<String>,
 }
 impl ProxyLease {
     fn has(&self, kind: &str) -> bool {
@@ -117,7 +125,7 @@ impl ProxyLease {
     }
     fn from_state(service: String, host: String, port: u16, generation: u64, st: &Value) -> Self {
         let ours = |k: &str| st.get(k).map(|x| !x.is_null() && is_ours(x, port as u64)).unwrap_or(false);
-        Self { service, host, port, generation, web: ours("web"), secure: ours("secure"), socks: ours("socks") }
+        Self { service, host, port, generation, web: ours("web"), secure: ours("secure"), socks: ours("socks"), previous: Value::Null, previous_bypass: Vec::new() }
     }
     fn any(&self) -> bool { self.web || self.secure || self.socks }
 }
@@ -226,7 +234,7 @@ fn sanitize_sub(s: &Value) -> Value { sanitize_sub_with(s, 24) }
 /// nextAutoUpdateAt = updatedAt + 间隔（间隔 0 或无 updatedAt 时为 0，界面显示关/0）。
 fn sanitize_sub_with(s: &Value, auto_hours: u64) -> Value {
     let mut o = s.as_object().cloned().unwrap_or_default();
-    o.remove("raw"); o.remove("url");
+    o.remove("raw"); o.remove("url"); o.remove("urlEnc");
     let total = o.get("total").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let used = o.get("used").and_then(|v| v.as_f64()).unwrap_or(0.0);
     if o.get("remaining").and_then(|v| v.as_f64()).is_none() {

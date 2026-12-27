@@ -60,7 +60,11 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                 if let Some(src) = sh.state.as_object() {
                     for (k, v) in src {
                         // subscriptions/subscription 单独做脱敏（丢弃 raw、URL），不把原始大字段克隆出来
-                        if k != "subscriptions" && k != "subscription" { o.insert(k.clone(), v.clone()); }
+                        // globalMerge/globalScript/kernelConfigOverride 原文不进 state 响应
+                        // （打包界面编辑走 get-global-extend/get-kernel-config 专用通道）
+                        if !matches!(k.as_str(), "subscriptions" | "subscription" | "globalMerge" | "globalScript" | "kernelConfigOverride") {
+                            o.insert(k.clone(), v.clone());
+                        }
                     }
                 }
                 let subs_san: Vec<Value> = sh.state.get("subscriptions").and_then(|v| v.as_array())
@@ -250,7 +254,10 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
             }
             let cur = lock_bg(&shared).state.get("tun").and_then(|v| v.as_bool()).unwrap_or(false);
             if on == cur && core_running(shared) {
-                return Ok(json!(if cur { "TUN 模式已开启" } else { "TUN 模式已关闭" }));
+                if cur { return Ok(json!("TUN 模式已开启")); }
+                // TUN 已关也核对终端注入残留：系统代理未开启就清注入，不残留本软件端口
+                let note = clear_terminal_env_unless_proxy_active(shared, "关 TUN 核对终端注入");
+                return Ok(json!(format!("TUN 模式已关闭；{}", note)));
             }
             // 2026-12-24/25 互斥：V2 与 Clash Verge 等不能同时打开。对方正占用系统代理（活端口）或对方 TUN
             // 正在接管流量时，拒绝开启 TUN，不改状态、不热重载、不抢；关 TUN 永远允许（让出）。
@@ -370,8 +377,14 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                 tx.fail(if on { "开启 TUN 并验证虚拟网卡/分流路由接管" } else { "关闭 TUN 并确认虚拟网卡/分流路由撤销" }, &e, compensation, compensation_ok);
                 return Err(format!("{}（内核保持运行、系统代理未受影响）", e));
             }
-            let message = result.unwrap_or_default();
+            let mut message = result.unwrap_or_default();
             tx.step(if on { "开启 TUN 并验证虚拟网卡/分流路由接管" } else { "关闭 TUN 并确认虚拟网卡/分流路由撤销" }, true, &message);
+            if !on {
+                // 关 TUN 清终端注入（系统代理仍开启时保留正在用的注入，见助手注释）
+                let note = clear_terminal_env_unless_proxy_active(shared, "关 TUN 清理终端注入");
+                tx.step("关 TUN 后清理终端代理注入", !note.contains("失败"), &note);
+                message = format!("{}；{}", message, note);
+            }
             tx.commit();
             Ok(json!(message))
         }
@@ -600,7 +613,16 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
         "proxy-info" => proxy_info(shared),
         "node-detail" => node_detail(shared, &arg_str(arg)),
         "settings" => settings(shared, arg),
-        "geo-update" => { ensure_core(shared)?; core_api("POST", "/configs/geo", None)?; Ok(json!("GeoData 更新已触发")) }
+        "geo-update" => {
+            // 运行时 geo 固定校验：不再触发内核联网下载未校验的 latest；
+            // 复检/恢复包内固定版本 geo，内核在跑时热重载配置使其生效。
+            let app = { lock_bg(shared).ui.app.clone() };
+            let dir = data_dir().join("mihomo");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            ensure_pinned_geo_files(&app, &dir)?;
+            if core_running(shared) { reload_config_tx(shared)?; }
+            Ok(json!("GeoData 已校验为固定版本（SHA-256 一致），未联网下载"))
+        }
         "save-traffic-log" => {
             // P1-001：只接受字符串且限制大小。旧写法 arg_str 对非字符串返回空串，会直接把流量账本覆盖成空文件
             let text = arg.as_str().ok_or("traffic.log 内容不对：必须是字符串（未保存）")?;

@@ -73,9 +73,14 @@ impl Drop for SubDownloadGuard {
 #[allow(dead_code)] // 保留原接口（Node 契约测试断言此签名）；实际调用统一走 state_file_matches_at
 fn state_file_matches(expected: &Value) -> bool { state_file_matches_at(&state_file(), expected) }
 fn state_file_matches_at(path: &Path, expected: &Value) -> bool {
+    // 磁盘上订阅 URL 是 urlEnc 密文：解密后再与内存明文快照比对
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::read(path).ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .map(|actual| actual == *expected).unwrap_or(false)
+        .map(|mut actual| {
+            crate::security::decrypt_state_urls(&mut actual, dir);
+            actual == *expected
+        }).unwrap_or(false)
 }
 // P0-001 锁顺序：STATE_SAVE_LOCK → Shared（save_state 只取前者；commit_state_guard 先取前者再短暂取后者读快照）。
 // restore_state 同样先取 STATE_SAVE_LOCK 再取 Shared，避免与 commit_state_guard 反向加锁死锁。
@@ -204,8 +209,16 @@ fn migrate_state(state: &mut Value) {
     }
 }
 // 身份隔离：首次启动不读取现有 V1/V2 数据目录，不复制订阅或设置。
-fn read_state_file(p: &Path) -> Option<Value> {
-    std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(|v| v.is_object())
+/// 读 state 文件并把 urlEnc 解密回内存明文 url；解密失败逐条带回错误
+/// （密文保留在 state 里，不删数据）。旧明文 url 原样读入，
+/// load_state_recover 写回时由 save_atomic 自动加密迁移。
+fn read_state_file(p: &Path) -> Option<(Value, Vec<String>)> {
+    let mut v = std::fs::read_to_string(p).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|v| v.is_object())?;
+    let dir = p.parent().unwrap_or_else(|| Path::new("."));
+    let errors = crate::security::decrypt_state_urls(&mut v, dir);
+    Some((v, errors))
 }
 fn load_state_recover() -> (Value, Vec<String>) {
     let mut recovered = Vec::new();
@@ -213,20 +226,36 @@ fn load_state_recover() -> (Value, Vec<String>) {
     let mut state = default_state();
     let src = state_file();
     let bak = src.with_extension("json.bak");
+    let mut had_plaintext_url = false;
     match std::fs::read_to_string(&src) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(st) if st.is_object() => state = st,
+            Ok(mut st) if st.is_object() => {
+                had_plaintext_url = crate::security::has_plaintext_sub_url(&st);
+                recovered.extend(crate::security::decrypt_state_urls(&mut st, &data_dir()));
+                state = st;
+            }
             _ => {
                 // 主文件半截/损坏：优先用上一次原子写留下的 state.json.bak 恢复，恢复不了才重置默认
                 // （损坏文件先另存，绝不静默覆盖丢掉用户订阅与设置）
                 let bad = src.with_extension(format!("json.corrupt-{}", std::process::id()));
-                if let Some(st) = read_state_file(&bak) {
+                if let Some((st, errs)) = read_state_file(&bak) {
+                    recovered.extend(errs);
                     let _ = std::fs::copy(&src, &bad);
+                    #[cfg(unix)] {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o600));
+                    }
                     recovered.push(format!("state.json 损坏无法解析，已从备份 {} 恢复（损坏文件已另存 {}）", bak.display(), bad.display()));
                     state = st;
                 } else {
                     let note = match std::fs::copy(&src, &bad) {
-                        Ok(_) => format!("state.json 损坏无法解析且无可用备份，已备份到 {} 并重置为默认配置", bad.display()),
+                        Ok(_) => {
+                            #[cfg(unix)] {
+                                use std::os::unix::fs::PermissionsExt;
+                                let _ = std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o600));
+                            }
+                            format!("state.json 损坏无法解析且无可用备份，已备份到 {} 并重置为默认配置", bad.display())
+                        }
                         Err(_) => "state.json 损坏无法解析且无可用备份，且备份失败，已重置为默认配置".to_string(),
                     };
                     recovered.push(note);
@@ -235,7 +264,8 @@ fn load_state_recover() -> (Value, Vec<String>) {
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // 主文件缺失但 .bak 在（异常断电/rename 前）→ 从备份恢复，不当作首次启动去重置
-            if let Some(st) = read_state_file(&bak) {
+            if let Some((st, errs)) = read_state_file(&bak) {
+                recovered.extend(errs);
                 recovered.push(format!("state.json 缺失，已从备份 {} 恢复", bak.display()));
                 state = st;
             } else {
@@ -244,7 +274,8 @@ fn load_state_recover() -> (Value, Vec<String>) {
         }
         Err(e) => {
             // 权限/IO 读不了：有备份先用备份，尽量不重置
-            if let Some(st) = read_state_file(&bak) {
+            if let Some((st, errs)) = read_state_file(&bak) {
+                recovered.extend(errs);
                 recovered.push(format!("state.json 读取失败（{}），已从备份 {} 恢复", e, bak.display()));
                 state = st;
             } else {
@@ -260,7 +291,20 @@ fn load_state_recover() -> (Value, Vec<String>) {
     migrate_state(&mut merged);
     if !keep_disk {
         bump_state_revision(&mut merged);
-        if let Err(e) = save_state(&merged) { recovered.push(format!("状态恢复后写回失败：{}", e)); }
+        match save_state(&merged) {
+            Ok(()) => {
+                if had_plaintext_url {
+                    recovered.push("旧版明文订阅链接已加密迁移（state.json 里改为 urlEnc 密文，密钥在数据目录 state-key.bin）".into());
+                }
+            }
+            Err(e) => recovered.push(format!("状态恢复后写回失败：{}", e)),
+        }
+    }
+    // 备份里若还留着迁移前明文（主文件损坏/缺失时 .bak 没被写回覆盖），原地加密
+    match crate::state_store::scrub_plaintext_state_file(&bak) {
+        Ok(true) => recovered.push("state.json.bak 里的明文订阅链接已加密迁移".into()),
+        Ok(false) => {}
+        Err(e) => recovered.push(format!("level=warning {}", e)),
     }
     (merged, recovered)
 }

@@ -27,7 +27,7 @@
               </div></div>
             <div class="setting-row"><span>端口</span>
               <span v-if="stateHealth === 'ready'" class="port-edit"><input type="number" v-model.number="port"><button @click="saveSettings">保存</button></span><b v-else>状态未知</b></div>
-            <div class="setting-row clickable" @click="call('geo-update')"><span>更新 GeoData</span><span class="chev"><Icon name="chevRight"/></span></div>
+            <div class="setting-row clickable" @click="call('geo-update')"><span>校验 GeoData（固定版本）</span><span class="chev"><Icon name="chevRight"/></span></div>
             <div v-if="forcedApps.length" class="setting-row"><span>强制代理应用</span><b>{{ forcedApps.map(x=>x.process).filter((v,i,a)=>a.indexOf(v)===i).join('、') }}</b></div>
             <div class="setting-row"><span>DNS 覆写</span><span v-if="stateHealth === 'ready'" class="port-edit"><input v-model="dnsOverride" placeholder="https://223.5.5.5/dns-query" style="width:220px"><button @click="saveDns">保存</button></span><b v-else>状态未知</b></div>
             <div class="setting-row"><span>IPv6</span><button v-if="stateHealth === 'ready'" class="switch" :class="{on:ipv6}" @click="ipv6=!ipv6; saveDns()"><i></i></button><b v-else>状态未知</b></div>

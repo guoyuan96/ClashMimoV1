@@ -36,10 +36,17 @@ fn wait_ports_free(shared: &SharedState, secs: u64) -> bool {
 // 1) 特权助手 stop（免密，杀 pidfile 记录的 root TUN 内核）；
 // 2) lsof 找监听本应用专属端口的进程，命令行确属本应用 mihomo 才 kill（同用户直接杀，
 //    root 残留且助手不可用才 osascript 提权杀一次）。V1/Clash Verge 端口不同，不会误杀。
-// P0-006：PID 复用保护——只回收命令行同时含 mihomo 与本应用配置目录（VueClashMimoV1）的进程，
-// Clash Verge / V1 等其它 mihomo 一律不动（端口不同也不误杀）。
+// P0-006：PID 复用保护——只回收命令行精确锚定本应用配置目录的内核进程：
+// 可执行文件 basename 必须是 mihomo/mihomo-* 或 gptv1 root 内核，且参数恰为
+// `-d <...>/Library/Application Support/VueClashMimoV1/mihomo` 且无多余参数。
+// 旧写法只查子串 mihomo+VueClashMimoV1，编辑器打开本应用配置、别家同名目录都会误判误杀。
 fn is_own_core_cmdline(cmd: &str) -> bool {
-    cmd.contains("mihomo") && cmd.contains("VueClashMimoV1")
+    let cmd = cmd.trim();
+    let Some((exe, dir)) = cmd.split_once(" -d ") else { return false; };
+    if !dir.ends_with("/Library/Application Support/VueClashMimoV1/mihomo") { return false; }
+    if dir.contains(" -d ") || dir.contains('\n') { return false; }
+    let base = exe.rsplit('/').next().unwrap_or(exe);
+    base == "com.guoyuan.vueclashmimo.gptv1.kernel" || base == "mihomo" || base.starts_with("mihomo-")
 }
 fn reclaim_stale_core(shared: &SharedState, occupied: &[u16]) -> bool {
     push_log(shared, &format!("level=warning 端口 {} 被占，先回收残留内核再启动",
@@ -80,10 +87,14 @@ fn reclaim_stale_core(shared: &SharedState, occupied: &[u16]) -> bool {
 }
 // TUN 特权助手（对标 Clash Verge 的 LaunchDaemon helper）：首次开启 TUN 时输一次管理员密码，
 // 把 root 助手脚本 + root 属主的内核副本装到 /Library/PrivilegedHelperTools，sudoers 只免密
-// start/stop/status 三个无参子命令。助手不接收调用方传入的任何可执行文件/目录/日志参数，
-// 只运行安装时由管理员权限写入的 root 内核副本，配置/日志目录按 SUDO_USER 推导并校验属主/非符号链接/
-// 非组或其他可写——修复 2026-12-23 扫描发现的 P0：旧版 sudoers 任意参数 + 只校验通配 mihomo 前缀路径，
-// 本机任意进程可用 /tmp 下自造的同名前缀可执行文件以 root 执行任意程序。
+// start/stop/status 三个无参子命令（sudoers 写死参数=精确匹配，多带任何参数 sudo 直接拒绝，
+// 另加 Defaults env_reset/!setenv/secure_path）。助手不接收调用方传入的任何可执行文件/目录/日志参数，
+// 只运行安装时由管理员权限写入的 root 内核副本，配置/日志目录按 SUDO_USER 推导并逐级校验
+// home/Library/Application Support/数据目录/配置目录/日志目录的属主/非符号链接/非组或其他可写，
+// config.yaml 同样校验；认领/停止只认命令行精确等于 `<root内核> -d <本用户配置目录>`
+// （或旧版 mihomo/mihomo-* 同参数形态），子串命中一律不算——修复 2026-12-23 扫描发现的 P0 与
+// 2026-12-27 专项审计：旧版 sudoers 任意参数、USER 环境变量可伪造 ALL 写入 sudoers、
+// 裸 cat/rm 依赖 PATH、父目录符号链接可把 root 内核配置目录引到别处、子串匹配可误杀/误认领。
 const TUN_HELPER_PATH: &str = "/Library/PrivilegedHelperTools/com.guoyuan.vueclashmimo.gptv1.helper";
 const TUN_HELPER_KERNEL: &str = "/Library/PrivilegedHelperTools/com.guoyuan.vueclashmimo.gptv1.kernel";
 // P0-006：特权助手命令单独用更长的 20 秒硬超时（stop 要等内核退出并 KILL 重试，start 要拉起 root 内核，
@@ -100,71 +111,126 @@ fn run_tun_helper(args: &[&str]) -> (bool, String) {
     }
 }
 const TUN_HELPER_SCRIPT: &str = r##"#!/bin/sh
-# com.guoyuan.vueclashmimo.gptv1.helper v4 - VueClashMimoV1 TUN privileged helper (hardened)
+# com.guoyuan.vueclashmimo.gptv1.helper v5 - VueClashMimoV1 TUN privileged helper (hardened)
+# 只认本应用配置：不接收任何路径参数；配置目录按 SUDO_USER 推导并逐级校验；
+# 认领/停止只认命令行精确等于 "<root内核> -d <本用户配置目录>"（旧版 mihomo 同形态兼容）。
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 022
+unset IFS
 PIDFILE=/var/run/com.guoyuan.vueclashmimo.gptv1.tun.pid
 KERNEL=/Library/PrivilegedHelperTools/com.guoyuan.vueclashmimo.gptv1.kernel
-alive_pid() {
-  [ -f "$PIDFILE" ] || return 1
-  pid=$(cat "$PIDFILE" 2>/dev/null)
-  case "$pid" in ''|*[!0-9]*) return 1;; esac
-  cmd=$(/bin/ps -p "$pid" -o command= 2>/dev/null) || return 1
-  uid=$(/bin/ps -p "$pid" -o uid= 2>/dev/null | /usr/bin/tr -d ' ')
-  [ "$uid" = "0" ] || return 1
-  case "$cmd" in *VueClashMimoV1/mihomo*) echo "$pid"; return 0;; *) return 1;; esac
-}
-scan_pids() {
-  /bin/ps -axo pid=,uid=,command= | /usr/bin/awk '$2 == 0 && $0 ~ /VueClashMimoV1\/mihomo/ {print $1}'
-}
+HELPER_DIR=/Library/PrivilegedHelperTools
+dir=""
 gw_perm() {
   /usr/bin/perl -e 'exit(((stat($ARGV[0]))[2] & 0022) ? 0 : 1)' "$1" 2>/dev/null
 }
+valid_pid() {
+  case "$1" in ''|*[!0-9]*) return 1;; esac
+  [ "$1" -gt 1 ] && [ "$1" != "$$" ]
+}
+resolve_dirs() {
+  u="$SUDO_USER"
+  case "$u" in ''|root|ALL|*[!A-Za-z0-9._-]*) return 1;; esac
+  case "$u" in [A-Za-z_]*) ;; *) return 1;; esac
+  uid=$(/usr/bin/id -u "$u" 2>/dev/null) || return 1
+  [ -n "$uid" ] && [ "$uid" != "0" ] || return 1
+  home=$(/usr/bin/dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | /usr/bin/sed -n 's/^NFSHomeDirectory: //p')
+  case "$home" in /*) ;; *) return 1;; esac
+  case "$home" in */../*|*/..|*//*) return 1;; esac
+  [ "$home" != "/" ] || return 1
+  base="$home/Library/Application Support/VueClashMimoV1"
+  dir="$base/mihomo"
+  logs="$base/logs"; log="$logs/core.log"
+  for p in "$home" "$home/Library" "$home/Library/Application Support" "$base" "$dir" "$logs"; do
+    if [ ! -d "$p" ] || [ -L "$p" ] || [ "$(/usr/bin/stat -f %Su "$p" 2>/dev/null)" != "$u" ] || gw_perm "$p"; then
+      dir=""; return 1
+    fi
+  done
+  return 0
+}
+is_own_cmd() {
+  if [ -n "$dir" ]; then
+    case "$1" in
+      "$KERNEL -d $dir") return 0;;
+      */mihomo" -d $dir") return 0;;
+      */mihomo-*" -d $dir") return 0;;
+      *) return 1;;
+    esac
+  fi
+  # 目录推导失败时（数据目录被删等）仅供 stop/status 清理兜底：
+  # 仍须锚定 root 内核/mihomo 可执行文件 + 本应用配置目录后缀，子串命中不算。
+  case "$1" in
+    "$KERNEL -d "*/"Library/Application Support/VueClashMimoV1/mihomo") return 0;;
+    */mihomo" -d "*/"Library/Application Support/VueClashMimoV1/mihomo") return 0;;
+    */mihomo-*" -d "*/"Library/Application Support/VueClashMimoV1/mihomo") return 0;;
+    *) return 1;;
+  esac
+}
+alive_pid() {
+  [ -f "$PIDFILE" ] && [ ! -L "$PIDFILE" ] || return 1
+  pid=$(/bin/cat "$PIDFILE" 2>/dev/null)
+  valid_pid "$pid" || return 1
+  uid=$(/bin/ps -p "$pid" -o uid= 2>/dev/null | /usr/bin/tr -d ' ')
+  [ "$uid" = "0" ] || return 1
+  cmd=$(/bin/ps -p "$pid" -o command= 2>/dev/null) || return 1
+  is_own_cmd "$cmd" || return 1
+  echo "$pid"
+}
+scan_pids() {
+  /bin/ps -axo pid=,uid=,command= | while read -r pid uid cmd; do
+    valid_pid "$pid" || continue
+    [ "$uid" = "0" ] || continue
+    is_own_cmd "$cmd" && echo "$pid"
+  done
+}
+write_pidfile() {
+  /bin/rm -f "$PIDFILE" 2>/dev/null
+  ( set -C; echo "$1" > "$PIDFILE" ) 2>/dev/null || true
+}
+[ $# -eq 1 ] || { echo "usage: start|stop|status" >&2; exit 2; }
 case "$1" in
   status)
     hash=$(/usr/bin/shasum -a 256 "$KERNEL" 2>/dev/null | /usr/bin/awk '{print $1}')
     if [ -z "$hash" ]; then echo "kernel hash unavailable" >&2; exit 3; fi
-    if pid=$(alive_pid); then echo "running $pid v4 $hash"; else echo "stopped v4 $hash"; fi
+    resolve_dirs || dir=""
+    if pid=$(alive_pid); then echo "running $pid v5 $hash"; else echo "stopped v5 $hash"; fi
     ;;
   start)
-    u="$SUDO_USER"
-    case "$u" in ''|*[!A-Za-z0-9._-]*) echo "bad user" >&2; exit 2;; esac
-    [ "$(/usr/bin/id -u "$u" 2>/dev/null)" != "0" ] || { echo "bad user" >&2; exit 2; }
-    home=$(/usr/bin/dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}')
-    [ -n "$home" ] && [ -d "$home" ] || { echo "no home" >&2; exit 2; }
-    base="$home/Library/Application Support/VueClashMimoV1"
-    dir="$home/Library/Application Support/VueClashMimoV1/mihomo"
-    logs="$base/logs"; log="$logs/core.log"
-    [ -d "$dir" ] && [ -d "$logs" ] || { echo "no dir" >&2; exit 2; }
-    for p in "$base" "$dir" "$logs"; do [ ! -L "$p" ] || { echo "symlink dir" >&2; exit 2; }; done
+    resolve_dirs || { echo "bad user or app dir" >&2; exit 2; }
     [ ! -L "$log" ] || { echo "symlink log" >&2; exit 2; }
-    [ "$(/usr/bin/stat -f %Su "$base")" = "$u" ] || { echo "bad base owner" >&2; exit 2; }
-    [ "$(/usr/bin/stat -f %Su "$dir")" = "$u" ] || { echo "bad dir owner" >&2; exit 2; }
-    [ "$(/usr/bin/stat -f %Su "$logs")" = "$u" ] || { echo "bad logs owner" >&2; exit 2; }
-    gw_perm "$base" && { echo "base writable by group/other" >&2; exit 2; }
-    gw_perm "$dir" && { echo "dir writable by group/other" >&2; exit 2; }
-    gw_perm "$logs" && { echo "logs writable by group/other" >&2; exit 2; }
-    # P0-006：核心日志被轮转/删除的瞬间不能直接判启动失败：用 noclobber 独占创建（O_EXCL，遇已存在/符号链接即失败），再交给用户
+    # 核心日志被轮转/删除的瞬间不能直接判启动失败：用 noclobber 独占创建（O_EXCL，遇已存在/符号链接即失败），再交给用户
     if [ ! -e "$log" ]; then
       ( set -C; : > "$log" ) 2>/dev/null || { echo "cannot create log" >&2; exit 2; }
       /usr/sbin/chown "$u" "$log" && /bin/chmod 600 "$log" || { echo "cannot own log" >&2; exit 2; }
     fi
     [ -f "$log" ] && [ ! -L "$log" ] && [ "$(/usr/bin/stat -f %Su "$log")" = "$u" ] || { echo "bad log file" >&2; exit 2; }
     gw_perm "$log" && { echo "log writable by group/other" >&2; exit 2; }
-    [ -f "$KERNEL" ] && [ -x "$KERNEL" ] || { echo "kernel missing, reinstall helper" >&2; exit 3; }
+    for cfg in "$dir/config.yaml" "$dir/config.yml"; do
+      if [ -e "$cfg" ] || [ -L "$cfg" ]; then
+        [ -f "$cfg" ] && [ ! -L "$cfg" ] && [ "$(/usr/bin/stat -f %Su "$cfg")" = "$u" ] || { echo "bad config file" >&2; exit 2; }
+        gw_perm "$cfg" && { echo "config writable by group/other" >&2; exit 2; }
+      fi
+    done
+    [ -d "$HELPER_DIR" ] && [ ! -L "$HELPER_DIR" ] && [ "$(/usr/bin/stat -f %Su "$HELPER_DIR")" = "root" ] || { echo "bad helper dir" >&2; exit 3; }
+    gw_perm "$HELPER_DIR" && { echo "helper dir writable by group/other" >&2; exit 3; }
+    [ -f "$KERNEL" ] && [ ! -L "$KERNEL" ] && [ -x "$KERNEL" ] || { echo "kernel missing, reinstall helper" >&2; exit 3; }
     [ "$(/usr/bin/stat -f %Su "$KERNEL")" = "root" ] || { echo "bad kernel owner" >&2; exit 3; }
     [ "$(/usr/bin/stat -f %Sg "$KERNEL")" = "wheel" ] || { echo "bad kernel group" >&2; exit 3; }
     gw_perm "$KERNEL" && { echo "kernel writable by group/other" >&2; exit 3; }
     if pid=$(alive_pid); then echo "$pid"; exit 0; fi
-    # pidfile 丢失的残留 root 内核：认领它而不是再起一个撞端口（配置由 App 热重载同步）
-    for pid in $(scan_pids); do echo "$pid" > "$PIDFILE"; echo "$pid"; exit 0; done
+    # pidfile 丢失的残留 root 内核：只认领命令行精确锚定本用户配置目录的，而不是再起一个撞端口
+    for pid in $(scan_pids); do write_pidfile "$pid"; echo "$pid"; exit 0; done
     /usr/bin/perl -e 'use POSIX qw(setsid); setsid(); exec @ARGV' "$KERNEL" -d "$dir" >> "$log" 2>&1 < /dev/null &
     pid=$!
-    echo "$pid" > "$PIDFILE"
+    write_pidfile "$pid"
     echo "$pid"
     ;;
   stop)
+    resolve_dirs || dir=""
     if pid=$(alive_pid); then /bin/kill "$pid" 2>/dev/null || true; fi
-    # pidfile 丢失的残留也一并停：只杀 root 属主且命令行含本应用配置目录的内核。
-    for pid in $(scan_pids); do /bin/kill "$pid" 2>/dev/null || true; done
+    # pidfile 丢失的残留也一并停：只杀 root 属主且命令行精确锚定本应用配置目录的内核。
+    for pid in $(scan_pids); do valid_pid "$pid" && /bin/kill "$pid" 2>/dev/null || true; done
     i=0
     while [ "$i" -lt 50 ]; do
       remaining=$(scan_pids)
@@ -174,19 +240,19 @@ case "$1" in
     done
     remaining=$(scan_pids)
     if [ -n "$remaining" ]; then
-      for pid in $remaining; do /bin/kill -9 "$pid" 2>/dev/null || true; done
+      for pid in $remaining; do valid_pid "$pid" && /bin/kill -9 "$pid" 2>/dev/null || true; done
       /bin/sleep 0.2
       remaining=$(scan_pids)
     fi
     [ -z "$remaining" ] || { echo "kernel stop timeout: $remaining" >&2; exit 4; }
-    rm -f "$PIDFILE"
+    /bin/rm -f "$PIDFILE"
     echo ok
     ;;
   *) echo "usage: start|stop|status" >&2; exit 2;;
 esac
 "##;
-// 助手版本：v4 输出 stopped v4 <sha256> / running <pid> v4 <sha256>，绑定当前 root 内核副本；
-// v1-v3 旧助手仅用于发现/迁移；启用 TUN 前会升级为 v4 并校验内核哈希。
+// 助手版本：v5 输出 stopped v5 <sha256> / running <pid> v5 <sha256>，绑定当前 root 内核副本；
+// v1-v4 旧助手仅用于发现/迁移；启用 TUN 前会升级为 v5 并校验内核哈希，TUN 关时旧助手不再以 root 常驻。
 fn parse_tun_helper_status(out: &str) -> Option<(u8, String)> {
     let p: Vec<&str> = out.split_whitespace().collect();
     let (version_idx, hash_idx) = match p.as_slice() {
@@ -195,9 +261,9 @@ fn parse_tun_helper_status(out: &str) -> Option<(u8, String)> {
         _ => return None,
     };
     let version = p[version_idx].strip_prefix('v')?.parse::<u8>().ok()?;
-    if !(1..=4).contains(&version) { return None; }
+    if !(1..=5).contains(&version) { return None; }
     let hash = p[hash_idx];
-    if version == 4 && (hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())) { return None; }
+    if version >= 4 && (hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())) { return None; }
     Some((version, hash.to_ascii_lowercase()))
 }
 fn tun_helper_status() -> Option<(u8, String)> {
@@ -217,23 +283,29 @@ fn ensure_tun_helper(shared: &SharedState, kernel_src: &Path) -> Result<bool, St
     if !hash_ok || expected_hash.len() != 64 || !expected_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("无法计算 mihomo 内核 SHA-256，拒绝安装特权助手".into());
     }
-    if let Some((4, installed_hash)) = tun_helper_status() {
-        // v4 助手已装且 sudo 免密可用：不再因应用内核更新/哈希不同重复弹管理员密码。
+    if let Some((5, installed_hash)) = tun_helper_status() {
+        // v5 助手已装且 sudo 免密可用：不再因应用内核更新/哈希不同重复弹管理员密码。
         // root 内核安装时已验 SHA-256 且 root 属主不可被普通用户改，沿用已装副本（同 Clash Verge 助手装一次）。
         if !installed_hash.eq_ignore_ascii_case(&expected_hash) {
-            push_log(shared, "TUN 特权助手 v4 已安装，沿用已装 root 内核，不再要求管理员密码");
+            push_log(shared, "TUN 特权助手 v5 已安装，沿用已装 root 内核，不再要求管理员密码");
         }
         return Ok(true);
     }
-    let user = std::env::var("USER").unwrap_or_default();
-    if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
+    // sudoers 里的用户名绝不能取 $USER 环境变量：它可被调用方伪造为 ALL，
+    // 写进 sudoers 就变成全体用户免密 root。只认真实 uid 的用户名（id -un），
+    // 且拒绝 root/ALL 与非字母/下划线开头（%组、+netgroup 等 sudoers 特殊形态一律进不来）。
+    let (id_ok, id_out) = run_cmd("/usr/bin/id", &["-un"]);
+    let user = id_out.trim().to_string();
+    let first_ok = user.chars().next().map(|c| c.is_ascii_alphabetic() || c == '_').unwrap_or(false);
+    if !id_ok || !first_ok || user.len() > 64 || user == "root" || user == "ALL"
+        || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
         return Ok(false);
     }
     let q = |x: &str| format!("'{}'", x.replace('\'', "'\\''"));
     let script_content = q(TUN_HELPER_SCRIPT);
     let kernel_path = q(&kernel_src.to_string_lossy());
     let shell_cmd = format!(
-        "set -e; /bin/mkdir -p /Library/PrivilegedHelperTools; kt={hk}.tmp.$$; ht={h}.tmp.$$; st=/etc/sudoers.d/vueclashmimo-gptv1.tmp.$$; trap '/bin/rm -f \"$kt\" \"$ht\" \"$st\"' EXIT; /bin/cp {k} \"$kt\"; got=$(/usr/bin/shasum -a 256 \"$kt\" | /usr/bin/awk '{{print $1}}'); [ \"$got\" = {hash} ] || {{ echo 'mihomo source changed during privileged install' >&2; exit 5; }}; /usr/sbin/chown root:wheel \"$kt\"; /bin/chmod 755 \"$kt\"; /bin/mv -f \"$kt\" {hk}; /usr/bin/printf '%s' {script} > \"$ht\"; /usr/sbin/chown root:wheel \"$ht\"; /bin/chmod 755 \"$ht\"; /bin/sh -n \"$ht\"; /bin/mv -f \"$ht\" {h}; /usr/bin/printf '%s\\n' '{user} ALL=(root) NOPASSWD: {h} start, {h} stop, {h} status' > \"$st\"; /usr/sbin/chown root:wheel \"$st\"; /bin/chmod 440 \"$st\"; /usr/sbin/visudo -cf \"$st\"; /bin/mv -f \"$st\" /etc/sudoers.d/vueclashmimo-gptv1; /usr/sbin/visudo -cf /etc/sudoers.d/vueclashmimo-gptv1",
+        "set -e; /bin/mkdir -p /Library/PrivilegedHelperTools; /usr/sbin/chown root:wheel /Library/PrivilegedHelperTools; /bin/chmod 755 /Library/PrivilegedHelperTools; kt={hk}.tmp.$$; ht={h}.tmp.$$; st=/etc/sudoers.d/vueclashmimo-gptv1.tmp.$$; /bin/rm -f \"$kt\" \"$ht\" \"$st\"; trap '/bin/rm -f \"$kt\" \"$ht\" \"$st\"' EXIT; /bin/cp {k} \"$kt\"; got=$(/usr/bin/shasum -a 256 \"$kt\" | /usr/bin/awk '{{print $1}}'); [ \"$got\" = {hash} ] || {{ echo 'mihomo source changed during privileged install' >&2; exit 5; }}; /usr/sbin/chown root:wheel \"$kt\"; /bin/chmod 755 \"$kt\"; /bin/mv -f \"$kt\" {hk}; /usr/bin/printf '%s' {script} > \"$ht\"; /usr/sbin/chown root:wheel \"$ht\"; /bin/chmod 755 \"$ht\"; /bin/sh -n \"$ht\"; /bin/mv -f \"$ht\" {h}; /usr/bin/printf '%s\\n%s\\n' 'Defaults!{h} env_reset, !setenv, secure_path=\"/usr/bin:/bin:/usr/sbin:/sbin\"' '{user} ALL=(root) NOPASSWD: {h} start, {h} stop, {h} status' > \"$st\"; /usr/sbin/chown root:wheel \"$st\"; /bin/chmod 440 \"$st\"; /usr/sbin/visudo -cf \"$st\"; /bin/mv -f \"$st\" /etc/sudoers.d/vueclashmimo-gptv1; /usr/sbin/visudo -cf /etc/sudoers.d/vueclashmimo-gptv1",
         hk = TUN_HELPER_KERNEL, h = TUN_HELPER_PATH, k = kernel_path, hash = q(&expected_hash), script = script_content, user = user);
     let osa = format!("do shell script {} with administrator privileges", serde_json::to_string(&shell_cmd).unwrap());
     // osascript 会弹管理员授权框等用户输入，不能套 10 秒命令超时（P0-006 明确区分交互命令）
@@ -243,8 +315,8 @@ fn ensure_tun_helper(shared: &SharedState, kernel_src: &Path) -> Result<bool, St
         return Err("首次开启 TUN 需输一次管理员密码安装特权助手（同 Clash Verge），授权被取消或安装失败，未开启虚拟网卡；安装成功后以后不再输密码".into());
     }
     match tun_helper_status() {
-        Some((4, installed)) if installed.eq_ignore_ascii_case(&expected_hash) => {
-            push_log(shared, "TUN 特权助手 v4 已安装，root 内核 SHA-256 与应用内核一致");
+        Some((5, installed)) if installed.eq_ignore_ascii_case(&expected_hash) => {
+            push_log(shared, "TUN 特权助手 v5 已安装，root 内核 SHA-256 与应用内核一致");
             Ok(true)
         }
         _ => Err("特权助手安装后版本或内核 SHA-256 校验失败，已拒绝启动 TUN".into()),
@@ -407,10 +479,18 @@ fn start_core_inner(shared: &SharedState) -> Result<String, String> {
     // 助手未装且 TUN 关：普通内核，不为装助手弹密码；TUN 开才 ensure 装一次。
     let helper_status = tun_helper_status();
     let mut use_elevated = cfg!(target_os = "macos") && (tun || helper_status.is_some());
-    // TUN 关闭时若 v4 root 内核副本与应用内核不一致，不得悄悄继续运行旧 root 副本；
+    // TUN 关闭时若 v5 root 内核副本与应用内核不一致，不得悄悄继续运行旧 root 副本；
     // 此时使用当前应用目录中的普通用户内核。下次开启 TUN 时 ensure_tun_helper 会校验并升级 root 副本。
     if !tun {
-        if let Some((4, installed_hash)) = helper_status.as_ref() {
+        // 旧助手（v4 及更早）有子串认领/父目录未校验等洞：TUN 关时不再以 root 常驻，
+        // 改用普通用户内核；下次开 TUN 时 ensure_tun_helper 升级到 v5（输一次管理员密码）。
+        if let Some((v, _)) = helper_status.as_ref() {
+            if *v < 5 {
+                use_elevated = false;
+                push_log(shared, "level=warning TUN 特权助手为旧版本，当前以普通内核启动；开启 TUN 时将升级助手（需输一次管理员密码）");
+            }
+        }
+        if let Some((5, installed_hash)) = helper_status.as_ref() {
             let (hash_ok, hash_out) = run_cmd("/usr/bin/shasum", &["-a", "256", &bin.to_string_lossy()]);
             let current_hash = hash_out.split_whitespace().next().unwrap_or("");
             if !hash_ok || !installed_hash.eq_ignore_ascii_case(current_hash) {
@@ -440,14 +520,13 @@ fn start_core_inner(shared: &SharedState) -> Result<String, String> {
         if tun && !ensure_tun_helper(shared, &bin)? {
             return Err("TUN 特权助手不可用，未开启虚拟网卡（详情看 error.log）".into());
         }
-        // v3/v4 不接收路径参数；v1/v2 使用旧协议。无法识别助手协议时拒绝启动，绝不猜测版本。
+        // 只认 v5 无参数协议：旧助手带路径参数的协议（调用方可传任意可执行文件/目录）已删除，
+        // TUN 开时 ensure 已升级、TUN 关时上面已改普通内核；走到这里仍不是 v5 就拒绝，绝不猜测版本。
         let hv = tun_helper_version().ok_or("无法识别 TUN 特权助手版本，拒绝以不确定协议启动")?;
-        let (ok, out) = if hv >= 3 {
-            run_tun_helper(&["start"])
-        } else {
-            run_tun_helper(&["start",
-                &bin.to_string_lossy(), &dir.to_string_lossy(), &log.to_string_lossy()])
-        };
+        if hv != 5 {
+            return Err("TUN 特权助手为旧版本，开启 TUN 升级助手后再启动".into());
+        }
+        let (ok, out) = run_tun_helper(&["start"]);
         let pid: u32 = if ok { out.trim().parse().unwrap_or(0) } else { 0 };
         if pid == 0 {
             push_log(shared, "level=error TUN 特权助手启动失败，未回退输密码");
@@ -721,8 +800,9 @@ fn stop_system_proxy_only(shared: &SharedState) -> String {
         sh.ui.proxy_cache = None; // 强制重读
         sh.runtime.run.mark_proxy_off(); // 用户主动关闭：状态机 Off，意愿由状态机推导
     }
-    // 只释放本软件租约记录的服务/协议；不扫描全部服务、不清理其他网卡旧遗留；
-    // 不再把接管前别的软件留下的快照还原回去（旧快照逻辑已删除，其他软件的设置一律不碰）。
+    // 只释放本软件租约记录的服务/协议并还原接管前原值（死端口只关闭）；不扫描全部服务、
+    // 不清理其他网卡旧遗留，已被其他软件改写的项一律不碰。
+    // 系统代理关闭就关闭终端注入（无条件，不看 TUN）：清本软件注入并还原接管前终端行。
     let mut close_error: Option<String> = None;
     match set_system_proxy(shared, false) {
         Ok(m) => {
@@ -739,7 +819,9 @@ fn stop_system_proxy_only(shared: &SharedState) -> String {
         }
     }
     let env_note = set_terminal_env(shared, false);
-    tx.step("清理终端代理注入", true, &env_note);
+    let env_ok = !env_note.contains("失败");
+    tx.step("清理终端代理注入并还原接管前终端设置", env_ok, &env_note);
+    if !env_ok { push_log(shared, &format!("level=error 关系统代理后清理终端注入失败：{}", env_note)); }
     msgs.push(env_note);
     // 内核常驻：关系统代理不杀内核（抄 Clash Verge），只撤系统代理指向；
     // 内核留着热重载/测速/节点页都即时可用，退出软件或删光订阅才停。

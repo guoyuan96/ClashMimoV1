@@ -177,7 +177,7 @@ impl RunState {
         let (effective_proxy, effective_tun, core_running, conflict) =
             self.verdict(core_running, observed_ours);
         json!({
-            "mode": match self.mode(core_pid) {
+            "mode": match self.mode(if core_running { 1 } else { 0 }) {
                 RunningMode::NotRunning => "not-running",
                 RunningMode::Sidecar => "sidecar",
                 RunningMode::Service => "service",

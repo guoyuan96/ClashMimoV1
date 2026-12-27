@@ -3,7 +3,7 @@ import test from 'node:test'; import assert from 'node:assert'; import fs from '
 // 2026-12-27 app.rs 业务拆为 app_parts/*.rs（include! 同模块展开）；读 app.rs 时按 include 顺序展开回原文，契约断言不变
 const read=p=>{let s=fs.readFileSync(new URL(p,import.meta.url),'utf8');if(p.endsWith('src-tauri/src/app.rs'))s=s.replace(/^include!\("([^"]+)"\);$/gm,(_,rel)=>fs.readFileSync(new URL('../src-tauri/src/'+rel,import.meta.url),'utf8').replace(/\n$/,''));return s};
 // 六页拆组件后界面源码 = App.vue + components/*.vue 合并读，断言不因拆分失效
-const vueAll=()=>read('../src/App.vue')+fs.readdirSync(new URL('../src/components/',import.meta.url)).filter(f=>f.endsWith('.vue')).map(f=>read('../src/components/'+f)).join('\n');
+const vueAll=()=>read('../src/App.vue')+fs.readdirSync(new URL('../src/components/',import.meta.url)).filter(f=>f.endsWith('.vue')).map(f=>read('../src/components/'+f)).join('\n')+(fs.existsSync(new URL('../src/styles/app.css',import.meta.url))?read('../src/styles/app.css'):'');
 test('version consistent package/tauri/cargo',()=>{const v=JSON.parse(read('../package.json')).version;assert.equal(JSON.parse(read('../src-tauri/tauri.conf.json')).version,v);assert.match(read('../src-tauri/Cargo.toml'),new RegExp('^version = "'+v.replace(/\./g,'\\.')+'"','m'))});
 test('ports separated from V1',()=>{const rs=read('../src-tauri/src/app.rs');assert.match(rs,/47617/);assert.match(rs,/19092/);assert.match(rs,/47638/)});
 test('brand ClashMimoV1 no red err box',()=>{const vue=read('../src/App.vue');assert.match(vue,/ClashMimoV1/);assert.doesNotMatch(vue,/class="err"/)});
@@ -161,10 +161,10 @@ test('TUN特权助手免密：首次装助手，之后sudo -n开/关不再弹密
   assert.match(rs, /ensure_tun_helper/)
   assert.match(rs, /沿用已装 root 内核，不再要求管理员密码/)
   assert.match(rs, /三协议并行读/)
-  assert.match(rs, /三协议并行关/)
+  assert.match(rs, /三协议并行还原\/关闭/)
   assert.match(rs, /fn run_tun_helper[\s\S]*?full\.push\("-n"\)[\s\S]*?full\.push\(TUN_HELPER_PATH\)/) // P0-006：统一 sudo -n 免密封装 + 20 秒硬超时
-  assert.match(rs, /run_tun_helper\(&\["start"\]\)/) // v3 无参数启动
-  assert.match(rs, /"start",\s*&bin\.to_string_lossy\(\), &dir\.to_string_lossy\(\)/) // 老 v1/v2 沿用原参数免密
+  assert.match(rs, /run_tun_helper\(&\["start"\]\)/) // v5 无参数启动
+  assert.doesNotMatch(rs, /"start",\s*&bin\.to_string_lossy\(\), &dir\.to_string_lossy\(\)/) // 旧助手带路径参数协议已删除
   assert.match(rs, /run_tun_helper\(&\["stop"\]\)/)
   // 助手 v3 加固：只运行 root 属主内核副本、不接收调用方路径参数、配置按 SUDO_USER 推导并校验属主
   assert.match(rs, /TUN_HELPER_KERNEL/)
@@ -181,7 +181,7 @@ test('TUN残留内核回收：端口被占先回收再启动，stop等端口释�
   assert.match(rs, /reclaim_stale_core\(shared, &occupied\)/)
   // 助手免密 stop 回收 root TUN 残留；lsof 占用进程须核实本应用 mihomo 才 kill
   assert.match(rs, /"\/usr\/sbin\/lsof"/)
-  assert.match(rs, /fn is_own_core_cmdline[\s\S]*?cmd\.contains\("mihomo"\) && cmd\.contains\("VueClashMimoV1"\)/)
+  assert.match(rs, /fn is_own_core_cmdline[\s\S]*?split_once\(" -d "\)[\s\S]*?ends_with\("\/Library\/Application Support\/VueClashMimoV1\/mihomo"\)/)
   assert.match(rs, /!is_own_core_cmdline\(&cmd\)/)
   // stop_core 提权分支等端口释放才返回，防关TUN恢复代理撞冲突
   assert.match(rs, /wait_ports_free\(shared, 5\)/)
@@ -231,7 +231,7 @@ test('系统代理开关: 失效的本机冲突端口不算占用；关闭不还
   assert.match(rs, /fn local_endpoint_alive\(host: &str, port: u16\) -> bool/)
   assert.match(rs, /!is_ours\(x, port\) && local_endpoint_alive\(host, p as u16\)/)
   assert.doesNotMatch(rs, /restore_snapshot|prev_snapshot/)
-  assert.match(rs, /不再把接管前别的软件留下的快照还原回去/)
+  assert.match(rs, /previous_proxy_restorable/); assert.match(rs, /接管前原值可还原（启用且非本机死端口）/)
   assert.match(rs, /sh\.ui\.proxy_cache = None; \/\/ 强制重读/)
   assert.match(rs, /Instant::now\(\) \+ Duration::from_secs\(8\)/) // 8 秒预算内关代理与停内核并行
   assert.match(rs, /打开失败已回滚系统代理设置/)
@@ -298,10 +298,10 @@ test('CV逐行对照: 助手已装恒root常驻，TUN开关不换内核；助手
   // 认领残留后热重载同步配置
   assert.match(rs, /认领的残留 root 内核还跑着旧配置/)
   // 助手v3: pidfile丢失也能scan认领/stop，只认 root 属主且含本应用配置目录的 mihomo
-  assert.match(rs, /helper v4/)
+  assert.match(rs, /helper v5/)
   assert.match(rs, /shasum -a 256/)
   assert.match(rs, /scan_pids\(\)/)
-  assert.match(rs, /\$2 == 0 && \$0 ~ \/VueClashMimoV1/)
+  assert.doesNotMatch(rs, /\$2 == 0 && \$0 ~ \/VueClashMimoV1/) // 子串认领已删，改精确锚定
 })
 
 test('三者独立对标CV: 内核打开起退出停，TUN/系统代理互不读写', () => {
@@ -422,7 +422,7 @@ test('2026-12-23 全量扫描修复回归: 原子state/脏规则跳过/写配置
   assert.match(rs, /1000i64 << sh\.runtime\.restart_fails\.min\(6\)/)
   assert.match(rs, /300_000/)
   // P1 关闭系统代理只关指向本软件的 (服务,协议)（2026-12-25 起进一步收紧：只按 ProxyLease 租约服务）
-  assert.match(rs, /关闭只关“指向本软件端口”的 \(服务, 协议\)/)
+  assert.match(rs, /关闭只处理“指向本软件端口”的 \(服务, 协议\)/)
   assert.match(rs, /let Some\(lease\) = lease else/)
   assert.match(rs, /run_cmd\("networksetup", &\[off_cmd, &svc, "off"\]\)/)
   // P1 cleanup 并行：关代理与停内核互不阻塞
@@ -444,7 +444,7 @@ test('2026-12-23 全量扫描修复回归: 原子state/脏规则跳过/写配置
   assert.match(rs, /is_focus_response\(&buf, &nonce\)/)
   // P2 终端 rc：不存在且关闭跳过、循环清全部标记、备份+原子写
   assert.match(rs, /if !on && !existed \{ continue; \}/)
-  assert.match(rs, /if existed \{ let _ = std::fs::copy\(&f, f\.with_extension\("vueclashmimo-gptv1\.bak"\)\); \}/)
+  assert.match(rs, /if existed \{ let _ = std::fs::copy\(&target, PathBuf::from\(format!\("\{\}\.vueclashmimo-gptv1\.bak", target\.display\(\)\)\)\); \}/)
   // 性能：core_running 直接 libc::kill 探活
   assert.match(rs, /libc::kill\(pid as libc::pid_t, 0\)/)
   // UI：最小窗 880 仍两列首页
@@ -485,12 +485,13 @@ test('2026-12-24 核心三件事: 热重载保留所选节点/系统代理互斥
   assert.match(startAll, /level=warning 打开系统代理已拒绝/)
   assert.doesNotMatch(rs, /CONFLICT:/)
   assert.doesNotMatch(vue, /CONFLICT:/)
-  // 4) 系统代理开关不碰 TUN 状态；TUN 分支不碰系统代理；内核生命周期只跟 App 启动/退出
+  // 4) 系统代理开关不碰 TUN 状态；TUN 分支不碰系统代理（关 TUN 只清终端注入，系统代理仍开时保留）；内核生命周期只跟 App 启动/退出
   assert.doesNotMatch(startAll, /insert\("tun"|run\.tun\s*=/)
   const stopProxy = rs.slice(rs.indexOf('fn stop_system_proxy_only'), rs.indexOf('fn require_subscription'))
   assert.doesNotMatch(stopProxy, /insert\("tun"|run\.tun\s*=|stop_core\(/)
   const tunBranch = rs.slice(rs.indexOf('"tun" => {'), rs.indexOf('"mode" => {'))
-  assert.doesNotMatch(tunBranch, /set_system_proxy|start_all\(|stop_system_proxy_only|set_terminal_env/)
+  assert.doesNotMatch(tunBranch, /set_system_proxy|start_all\(|stop_system_proxy_only|set_terminal_env\(shared, true\)/)
+  assert.match(tunBranch, /clear_terminal_env_unless_proxy_active/)
   assert.match(tunBranch, /TUN 与系统代理独立/)
   // 内核启动/停止只在 App setup/退出清理与异常自愈，不由系统代理或 TUN 开关触发（首次装助手升级 root 内核除外）
   const cleanup = rs.slice(rs.indexOf('fn cleanup(shared:'))
@@ -538,7 +539,7 @@ test('2026-12-25 代理互斥规范: 只操作主用服务/ProxyLease/状态机/
   assert.match(rs, /proxy_lease: Option<ProxyLease>/)
   assert.match(rs, /fn kind_ours\(st: &Value, kind: &str, port: u64\) -> bool/)
   assert.match(rs, /fn release_lease_entries\(lease: &ProxyLease\) -> Result<\(\), String>/)
-  assert.match(rs, /fn rollback_written_service\(svc: &str, kinds: &\[&'static str\], port: u64\)/)
+  assert.match(rs, /fn rollback_written_service\(svc: &str, kinds: &\[&'static str\], port: u64, previous: &Value\)/)
   // 租约只在回读成功且指向本软件端口后写入
   const ssp = rs.slice(rs.indexOf('fn set_system_proxy('), rs.indexOf("const MARK: &str"))
   assert.match(ssp, /let all_ours = \["web", "secure", "socks"\]\.iter\(\)\.all\(\|k\| kind_ours\(&after, k, port\)\)/)
@@ -554,16 +555,16 @@ test('2026-12-25 代理互斥规范: 只操作主用服务/ProxyLease/状态机/
   assert.match(ssp, /run_cmd\("networksetup", &\[set_proxy, &svc0, "127\.0\.0\.1", &ps\]\)/)
   assert.match(ssp, /主用网络服务在操作期间发生变化/)
   assert.match(ssp, /主用网络服务在写入过程中发生变化/)
-  assert.match(ssp, /rollback_written_service\(&svc0, &wrote_kinds, port\)/)
+  assert.match(ssp, /rollback_written_service\(&svc0, &wrote_kinds, port, &previous\)/)
   assert.doesNotMatch(ssp, /mac_services\(\)/)
   // 开启前若主用服务已有外部活代理 → 拒绝且不覆盖（已写入本次的会先回滚）
-  assert.match(ssp, /if !live\.is_empty\(\) \{\s*rollback_written_service\(&svc0, &wrote_kinds, port\);\s*return Err\(format!\("当前主用服务 \{\} 正被其他代理软件占用/)
+  assert.match(ssp, /if !live\.is_empty\(\) \{\s*rollback_written_service\(&svc0, &wrote_kinds, port, &previous\);\s*return Err\(format!\("当前主用服务 \{\} 正被其他代理软件占用/)
 
   // 4) P1 关闭：只按租约服务/协议，且仅当前仍指向本软件端口才关；CV 写的 7897 不动
   assert.match(ssp, /let lease = shared\.lock_runtime\(\)\.proxy_lease\.clone\(\)/) // P0-002：统一 lock_bg 取锁
   assert.match(ssp, /let Some\(lease\) = lease else \{\s*return Ok\("未持有系统代理租约，未修改任何网络服务"/)
   assert.match(ssp, /let before = service_proxy_state_raw\(&svc\)/)
-  assert.match(ssp, /if lease\.has\(kind\) && kind_ours\(&before, kind, lp\) \{/)
+  assert.match(rs, /if !lease\.has\(kind\) \|\| !kind_ours\(&st, kind, lp\) \{ continue; \}/); assert.match(ssp, /lease\.has\(k\) && kind_ours\(&before, k, lp\)/)
   assert.match(ssp, /已被 Clash Verge 改为 7897 的保持不动/)
   // 日常生活开关不清理旧版残留；诊断只读扫描 + 用户确认清理是独立通道
   assert.match(rs, /fn scan_proxy_leftovers\(shared: &SharedState\) -> Value/)
@@ -642,7 +643,8 @@ test('2026-12-25 代理互斥规范: 只操作主用服务/ProxyLease/状态机/
   assert.doesNotMatch(stopProxy, /insert\("tun"|run\.tun\s*=|stop_core\(/)
   assert.match(stopProxy, /内核常驻未停/)
   const tunBranch = rs.slice(rs.indexOf('"tun" => {'), rs.indexOf('"mode" => {'))
-  assert.doesNotMatch(tunBranch, /set_system_proxy|start_all\(|stop_system_proxy_only|set_terminal_env/)
+  assert.doesNotMatch(tunBranch, /set_system_proxy|start_all\(|stop_system_proxy_only|set_terminal_env\(shared, true\)/)
+  assert.match(tunBranch, /clear_terminal_env_unless_proxy_active/)
   assert.match(tunBranch, /TUN 与系统代理独立/)
 
   // 8) P1 TUN 检测增强：IPv4 覆盖 + IPv6 路由/接口 + VPN 归属 + 进程归属
@@ -667,7 +669,7 @@ test('2026-12-25 代理互斥规范: 只操作主用服务/ProxyLease/状态机/
   assert.match(rs, /out\.insert\("systemProxyOther"\.into\(\)/)
   assert.match(rs, /out\.insert\("activeServiceNow"\.into\(\)/)
   // P0-001：state 分支锁内只取快照（run.snapshot），拼装 out 在锁外
-  assert.match(rs, /let run_snap = sh\.runtime\.run\.snapshot\(sh\.runtime\.core_pid\);/) // 锁内取 runState 快照
+  assert.match(rs, /let run_snap = sh\.runtime\.run\.snapshot_with\(running, system_on\);/) // 锁内取 runState 快照
   assert.match(rs, /out\.insert\("runState"\.into\(\), run_snap\);/) // 锁外拼装
   assert.match(vue, /proxyOther\.value = s\.systemProxyOwner === 'other'/)
   assert.match(vue, /proxyState\.value = s\.runState\?\.proxyState/)
@@ -705,7 +707,7 @@ test('security and state hardening: authenticated controller, HTTP status errors
   assert.match(rust, /static CONTROLLER_SECRET: OnceLock<Result<String, String>>/);
   assert.match(rust, /Authorization: Bearer \{\}/);
   assert.match(rust, /mihomo API 请求失败（HTTP \{\}）/);
-  assert.match(rust, /for key in \["mixed-port", "external-controller", "secret", "tun"\]/);
+  assert.match(rust, /const AUTHORITATIVE_CONFIG_KEYS: &\[&str\] = &\[[\s\S]*?"mixed-port"[\s\S]*?"external-controller", "secret", "tun"/); assert.match(rust, /for key in AUTHORITATIVE_CONFIG_KEYS/);
   assert.match(rust, /let known = w_ok && sec_ok && socks_ok/);
   assert.match(read('../src-tauri/src/system_command.rs'), /std::thread::Builder::new\(\)\.name\("cmd-stdout-reader"/); // P0-006：读线程创建失败可感知
   assert.match(runstate, /if self.starting \|\| self.stopping/);
@@ -720,7 +722,7 @@ test('commercial hardening: privileged helper hash binding, state recovery, DNS 
   assert.match(stateStore, /corrupt_primary_does_not_overwrite_valid_backup/);
   assert.match(stateStore, /valid_primary_becomes_backup_before_replace/);
   assert.match(stateStore, /create_new\(true\)/);
-  assert.match(rust, /v4 \$hash/);
+  assert.match(rust, /v5 \$hash/);
   assert.match(rust, /shasum -a 256/);
   assert.match(rust, /mihomo source changed during privileged install/);
   assert.doesNotMatch(rust, /tun-helper\.tmp\.sh/);
@@ -866,10 +868,10 @@ test('安全项5 热更新分级授权: 远程origin只许只读白名单, 敏�
   const cap = JSON.parse(read('../src-tauri/capabilities/default.json'))
   // capabilities remote 只放行热更新本地 origin，不许放宽到外部站点/通配
   assert.deepEqual(cap.remote.urls, ['http://127.0.0.1:47638/*', 'http://127.0.0.1:47638'])
-  // 白名单解析：17 个只读/低风险，且都是已知通道
+  // 白名单解析：8 个低敏只读/低风险，且都是已知通道（审计收窄）
   const wlBlock = ipc.slice(ipc.indexOf('REMOTE_ALLOWED_CHANNELS'), ipc.indexOf('];', ipc.indexOf('REMOTE_ALLOWED_CHANNELS')))
   const whitelist = [...wlBlock.matchAll(/"([a-z][a-z0-9-]*)"/g)].map(m => m[1])
-  assert.equal(whitelist.length, 18)
+  assert.equal(whitelist.length, 8)
   const chBlock = ipc.slice(ipc.indexOf('pub const CHANNELS'), ipc.indexOf('];', ipc.indexOf('pub const CHANNELS')))
   const channels = [...chBlock.matchAll(/"([a-z][a-z0-9-]*)"/g)].map(m => m[1])
   assert.equal(channels.length, 56)
@@ -877,7 +879,8 @@ test('安全项5 热更新分级授权: 远程origin只许只读白名单, 敏�
   // 敏感通道绝不进白名单：剪贴板/订阅原文/TUN/设置写入/内核控制等
   for (const ch of ['copy-text','read-clipboard','get-sub-url','get-sub-profile','tun','settings',
     'toggle','toggle-force','mode','select-node','select-proxy','geo-update','save-kernel-config',
-    'import-sub','delete-sub','refresh-sub','add-rule','delete-rule','delay','speedtest','close-connection']) {
+    'import-sub','delete-sub','refresh-sub','add-rule','delete-rule','delay','speedtest','close-connection',
+    'connections','diagnostics','helper-integrity','logs','read-traffic-log','rules-info','proxy-info','network-info','wifi-info','proxy-leftovers']) {
     assert.ok(!whitelist.includes(ch), `敏感通道 ${ch} 不许进热更新白名单`)
   }
   // bridge 入口必须先按窗口 origin 授权、再 dispatch（顺序不能反）
@@ -893,12 +896,16 @@ test('安全项5 热更新分级授权: 远程origin只许只读白名单, 敏�
   assert.match(ipc, /FORBIDDEN:/)
 })
 
-test('identity isolated as VueClashMimoV1', () => {
+test('identity isolated as ClashMimoV1, data dir VueClashMimoV1', () => {
   const pkg = JSON.parse(read('../package.json'))
   const conf = JSON.parse(read('../src-tauri/tauri.conf.json'))
   const rs = read('../src-tauri/src/app_parts/base.rs')
   assert.equal(pkg.version, '1.0.0')
-  assert.equal(conf.productName, 'VueClashMimoV1')
+  assert.equal(pkg.name, 'clash-mimo-v1')
+  assert.equal(conf.productName, 'ClashMimoV1')
+  assert.equal(conf.app.windows[0].title, 'ClashMimoV1')
+  assert.match(read('../src-tauri/Cargo.toml'), /^name = "clash-mimo-v1"$/m)
+  assert.match(read('../index.html'), /<title>ClashMimoV1<\/title>/)
   assert.equal(conf.version, '1.0.0')
   assert.equal(conf.identifier, 'com.guoyuan.vueclashmimo.gptv1')
   assert.match(rs, /join\("VueClashMimoV1"\)/)
@@ -909,7 +916,46 @@ test('identity isolated as VueClashMimoV1', () => {
 
 test('csp enabled whitelist, no globalScript UI entry, LICENSE exists',()=>{const c=JSON.parse(read('../src-tauri/tauri.conf.json'));assert.ok(c.app.security.csp);assert.match(c.app.security.csp,/47638/);assert.match(c.app.security.csp,/api\.github\.com/);assert.match(c.app.security.csp,/object-src 'none'/);const vue=read('../src/App.vue');assert.doesNotMatch(vue,/openEditor\('script'\)/);assert.match(read('../LICENSE'),/MIT License/)});
 
-test('shared domain locks split',()=>{const rs=read('../src-tauri/src/app.rs');assert.match(rs,/struct DataDomain/);assert.match(rs,/struct RuntimeDomain/);assert.match(rs,/struct StatsDomain/);assert.match(rs,/struct UiDomain/);assert.doesNotMatch(rs,/Arc<Mutex<Shared>>/)});
+test('shared domain locks split: app_parts complete, four locks, no single-lock residue', () => {
+  const appRaw = fs.readFileSync(new URL('../src-tauri/src/app.rs', import.meta.url), 'utf8')
+  const includes = [...appRaw.matchAll(/^include!\("app_parts\/([^"]+)"\);$/gm)].map(m => m[1])
+  assert.deepEqual(includes, ['base.rs','state_persist.rs','tx.rs','traffic.rs','log_and_threads.rs','config_and_core.rs','proxy_system.rs','node_switch.rs','core_tun.rs','probe_network.rs','ipc_dispatch.rs','diagnostics.rs','hot_update.rs','bridge.rs','lifecycle.rs'],
+    'app.rs 业务模块 include 顺序/清单变化须同步本断言与 README/BUG_LOG')
+  const onDisk = fs.readdirSync(new URL('../src-tauri/src/app_parts/', import.meta.url)).filter(f => f.endsWith('.rs')).sort()
+  assert.deepEqual(onDisk, [...includes].sort(), 'app_parts/*.rs 必须全部被 app.rs include，无孤儿/漏拆文件')
+  const rs = read('../src-tauri/src/app.rs')
+  // 四把领域锁字段齐全，SharedState 不再是单锁
+  for (const [field, dom] of [['data','DataDomain'],['runtime','RuntimeDomain'],['stats','StatsDomain'],['ui','UiDomain']])
+    assert.match(rs, new RegExp(field + ': Mutex<' + dom + '>'), 'Shared 缺 ' + field + ' 领域锁')
+  assert.match(rs, /pub type SharedState = Arc<Shared>;/)
+  assert.doesNotMatch(rs, /Arc<Mutex<Shared>>/, '单锁 Arc<Mutex<Shared>> 残留')
+  // 领域字段数：data3/runtime13/stats9/ui13，增删字段须同步归域
+  const fieldCount = dom => rs.match(new RegExp('pub struct ' + dom + ' \\{([\\s\\S]*?)\\n\\}'))[1]
+    .split('\n').filter(l => /^    \w+:/.test(l)).length
+  assert.deepEqual(['DataDomain','RuntimeDomain','StatsDomain','UiDomain'].map(fieldCount), [3, 13, 9, 13])
+  // 全锁锁序固定 data->runtime->stats->ui（lock fail-closed 与 lock_recover 两处一致，防死锁）
+  for (const fn of ['fn lock(&self)', 'fn lock_recover(&self)']) {
+    const body = rs.slice(rs.indexOf(fn), rs.indexOf(fn) + 600)
+    const order = ['self.data', 'self.runtime', 'self.stats', 'self.ui'].map(s => body.indexOf(s))
+    assert.ok(order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])), fn + ' 锁序不是 data->runtime->stats->ui')
+  }
+  // 四把单域锁都有定义且都有真实调用（lock_data 曾零调用=死代码警告+data 域未真正拆出）
+  for (const d of ['data', 'runtime', 'stats', 'ui']) {
+    assert.match(rs, new RegExp('fn lock_' + d + '\\(&self\\)'), '缺 lock_' + d + ' 定义')
+    assert.ok((rs.match(new RegExp('\\.lock_' + d + '\\(\\)', 'g')) || []).length >= 1, 'lock_' + d + ' 零调用')
+  }
+  assert.match(rs, /fn state_port\(shared: &SharedState\) -> u64 \{\s*\/\/[^\n]*\n\s*shared\.lock_data\(\)\.state\.get\("port"\)/,
+    'state_port 是纯 data 读，必须只锁 data 域')
+  // 无旧单锁裸字段访问：runtime/stats/ui 字段必须经 sh.<域>. 访问（data 域经 Deref 裸访问 state 等除外）
+  const bare = /\bsh\.(core|core_pid|core_started_at|run|quitting|proxy_lease|terminal_previous|proxy_busy|tun_learn_deadline|config_fingerprint|core_log_offset|restart_fails|restart_next_at|last_totals|speed|last_proxy_speed|traffic|traffic_dirty|traffic_saved_at|traffic_prev|node_switch_at|node_switching|logs|poll_fail_logged|last_callback_alert_at|log_write_count|app|net_cache|proxy_cache|last_error_log_key|last_error_log_at|log_seq|log_pending|log_last_emit_ms|pending_focus)\b/
+  assert.doesNotMatch(rs, bare, '旧单锁裸字段 sh.<字段> 残留，须改 sh.runtime/stats/ui.<字段>')
+  // shared.lock() 全锁只许留在 fail-closed/跨域快照三处文件，其余模块不得新增单锁式全锁调用
+  for (const f of includes) {
+    if (['base.rs', 'bridge.rs', 'ipc_dispatch.rs', 'state_persist.rs'].includes(f)) continue
+    assert.doesNotMatch(read('../src-tauri/src/app_parts/' + f), /\bshared\.lock\(\)/,
+      f + ' 新增 shared.lock() 全锁：单域用 lock_data/runtime/stats/ui，跨域用 lock_bg')
+  }
+});
 test('TUN settings ClashVerge params defaults + options + config generation',()=>{
   const rs=read('../src-tauri/src/app.rs'); const vue=vueAll();
   // 默认值：Mixed/Hijack/utun/全局路由开/严格关/自动出口开/any:53/MTU1500
@@ -993,4 +1039,100 @@ test('P2 connections page + log push + format split', () => {
   assert.match(vue, /log-batch/)
   assert.match(read('../src/App.vue'), /from '\.\/format\.js'/)
   assert.doesNotMatch(read('../src/App.vue'), /const fmtGB =/)
+})
+
+// 2026-12-27 终端注入清理 + 退出还原接管前网络配置（用户强调两条）
+test('terminal env cleanup and exit restore previous network config', () => {
+  const rs = read('../src-tauri/src/app.rs')
+  // 注入剥离：多组/残缺块/孤儿 END/只剩签名行都清，用户单变量行与接管前行保留（Rust 单测锁行为）
+  assert.match(rs, /fn strip_terminal_env_block_except/)
+  assert.match(rs, /fn is_terminal_env_signature_line/)
+  assert.match(rs, /terminal_env_strip_and_previous_restore_rules/)
+  const termEnv = rs.slice(rs.indexOf('fn set_terminal_env'), rs.indexOf('fn clear_terminal_env_unless_proxy_active')); assert.doesNotMatch(termEnv, /read_to_string\(&f\)\.unwrap_or_default\(\)/, '读 rc 失败不得按空文件覆盖'); assert.match(termEnv, /Err\(_\) => \{ errors\.push/)
+  // 1) 退出还原：cleanup 先同步清终端、TUN 置关落盘，再并行还原系统代理/停内核
+  const cleanup = rs.slice(rs.indexOf('fn cleanup(shared:'))
+  assert.ok(cleanup.indexOf('set_terminal_env(shared, false)') < cleanup.indexOf('spawn_named("cleanup-proxy"'), '退出先同步清终端注入')
+  assert.match(cleanup, /o\.insert\("tun"\.into\(\), json!\(false\)\)/)
+  assert.match(cleanup, /persist_after_unlock\(shared, sh, "exit restore tun off"\)/)
+  assert.match(cleanup, /stop_system_proxy_only\(&shared2\)/)
+  assert.match(cleanup, /stop_core\(&shared3\)/)
+  // 接管前快照捕获与还原：租约存 previous/bypass，只还原仍指向本软件的项，死端口不还原
+  assert.match(rs, /previous: Value/)
+  assert.match(rs, /previous_bypass: Vec<String>/)
+  assert.match(rs, /fn restore_lease_entries/)
+  assert.match(rs, /fn previous_proxy_restorable/)
+  assert.match(rs, /lease\.previous = previous\.clone\(\)/)
+  assert.match(rs, /已关闭并还原接管前设置/)
+  // 2) 系统代理关闭就关闭终端注入（stop_system_proxy_only 无条件清 + 还原接管前终端行）
+  const stopProxy = rs.slice(rs.indexOf('fn stop_system_proxy_only'), rs.indexOf('fn require_subscription'))
+  assert.match(stopProxy, /let env_note = set_terminal_env\(shared, false\)/)
+  assert.match(stopProxy, /清理终端代理注入并还原接管前终端设置/)
+  assert.match(rs, /terminal_previous: Vec<\(String, String\)>/)
+  // 关 TUN 清注入（系统代理仍开保留）、启动残留核对
+  const tunBranch = rs.slice(rs.indexOf('"tun" => {'), rs.indexOf('"mode" => {'))
+  assert.match(tunBranch, /clear_terminal_env_unless_proxy_active\(shared, "关 TUN 清理终端注入"\)/)
+  assert.match(rs, /if ours \{ set_terminal_env\(&s3, true\) \} else \{ set_terminal_env\(&s3, false\) \}/)
+})
+
+test('TUN助手v5专项审计: sudoers最小权限/只认本app配置/防穿越/防注入', () => {
+  const rs = read('../src-tauri/src/app.rs')
+  // sudoers: 精确三子命令 + Defaults env_reset/!setenv/secure_path；用户名只认 id -un，拒绝 ALL/root
+  assert.match(rs, /Defaults!\{h\} env_reset, !setenv, secure_path=/)
+  assert.match(rs, /NOPASSWD: \{h\} start, \{h\} stop, \{h\} status/)
+  assert.match(rs, /run_cmd\("\/usr\/bin\/id", &\["-un"\]\)/)
+  assert.match(rs, /user == "root" \|\| user == "ALL"/)
+  // 助手脚本: 固定 PATH/umask、参数个数恰为1、绝对路径命令、无裸 cat/rm
+  assert.match(rs, /PATH=\/usr\/bin:\/bin:\/usr\/sbin:\/sbin/)
+  assert.match(rs, /\[ \$# -eq 1 \]/)
+  assert.doesNotMatch(rs, /pid=\$\(cat /)
+  assert.doesNotMatch(rs, /^\s*rm -f "\$PIDFILE"/m)
+  // 只认本app配置: 精确命令行锚定，子串匹配删除
+  assert.match(rs, /"\$KERNEL -d \$dir"/)
+  assert.doesNotMatch(rs, /\*VueClashMimoV1\/mihomo\*/)
+  // 路径穿越: 逐级父目录属主/符号链接/组其他可写 + config.yaml 校验 + home 拒绝 ..
+  assert.match(rs, /"\$home\/Library\/Application Support" "\$base" "\$dir" "\$logs"/)
+  assert.match(rs, /\*\/\.\.\/*/ )
+  assert.match(rs, /config\.yaml/)
+  assert.match(rs, /bad config file/)
+  // 旧助手不以 root 常驻、只认 v5 协议
+  assert.match(rs, /if \*v < 5/)
+  assert.match(rs, /if hv != 5/)
+  assert.match(rs, /helper v5/)
+  assert.match(rs, /v5 \$hash/)
+})
+test('前端拆分: 六页组件+EditorModal+styles/app.css，App.vue只作状态中枢', () => {
+  for (const f of ['HomePage','NodesPage','SubscriptionsPage','RulesPage','LogsPage','SettingsPage','EditorModal'])
+    assert.ok(fs.existsSync(new URL('../src/components/'+f+'.vue', import.meta.url)), f)
+  assert.ok(fs.existsSync(new URL('../src/styles/app.css', import.meta.url)), 'styles/app.css')
+  const app = read('../src/App.vue')
+  assert.match(app, /<style src="\.\/styles\/app\.css"><\/style>/)
+  assert.doesNotMatch(app, /<style>\n/)
+  assert.match(app, /import EditorModal from '\.\/components\/EditorModal\.vue'/)
+  assert.ok(app.length < 90000, 'App.vue 已瘦身: ' + app.length)
+})
+test('arm64说明: README写明仅Apple Silicon与构建/验证命令', () => {
+  const readme = read('../README.md')
+  assert.match(readme, /仅支持 Apple Silicon（arm64）/)
+  assert.match(readme, /mihomo-darwin-arm64/)
+  assert.match(readme, /aarch64-apple-darwin/)
+  assert.match(readme, /Intel/)
+})
+
+
+test('审计修复: tunnels/合并键堵死, geo固定校验, 助手v5自检, state脱敏', () => {
+  const rust = read('../src-tauri/src/app.rs')
+  const ipc = read('../src-tauri/src/ipc.rs')
+  assert.match(rust, /"tunnels", "<<"/)
+  assert.match(rust, /fn strip_forbidden_config_value/)
+  assert.match(rust, /"geo-auto-update":false/)
+  assert.match(rust, /const PINNED_GEO/)
+  assert.match(rust, /fn ensure_pinned_geo_files/)
+  assert.doesNotMatch(rust, /core_api\("POST", "\/configs\/geo"/)
+  assert.match(rust, /version != Some\(5\)/)
+  assert.match(rust, /TUN 特权助手 v5 正常/)
+  assert.match(rust, /"globalMerge" \| "globalScript" \| "kernelConfigOverride"/)
+  assert.match(ipc, /port == Some\(5174\)/)
+  const gi = read('../.gitignore')
+  assert.match(gi, /\*\.bak-\*/)
+  assert.match(gi, /\.backup-\*\//)
 })

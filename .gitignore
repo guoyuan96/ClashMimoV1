@@ -42,3 +42,16 @@ subscriptions*.yml
 subscriptions*.txt
 .cache/
 
+# 备份文件与备份目录（审计收尾补充，不提交）
+*.bak
+*.bak-*
+*.orig
+.backup-*/
+*-backup-*/
+*.corrupt-*
+state.json
+state.json.bak
+state-key.bin
+controller.secret
+hot-manifest.json
+hot-manifest.sig

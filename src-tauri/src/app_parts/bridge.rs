@@ -80,7 +80,7 @@ where F: FnOnce() -> Result<Value, String> {
 async fn bridge(window: tauri::WebviewWindow, channel: String, arg: Value, request_id: Option<String>, state: State<'_, SharedState>) -> Result<Value, String> {
     // 安全项 5：热更新分级授权。window 由 Tauri 按调用方窗口注入（前端不传、伪造不了），
     // 以窗口当前 URL 的 origin 判来源：打包界面全通道；热更新界面（http://127.0.0.1:47638，
-    // 无签名）与认不出的来源只许只读/低风险白名单，敏感通道在此拒绝、不进 dispatch。
+    // 已签名验签）与认不出的来源只许只读/低风险白名单，敏感通道在此拒绝、不进 dispatch。
     // URL 读不到按 Unknown 处理（fail-closed，只给白名单）。
     let tier = match window.url() {
         Ok(u) => crate::ipc::caller_tier(u.scheme(), u.host_str(), u.port()),
