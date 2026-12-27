@@ -6,8 +6,8 @@
           <div class="card setting-box">
             <h3>系统设置</h3>
             <p v-if="stateHealth !== 'ready'" class="toggle-error">当前后端配置状态未知，系统代理/TUN及相关配置不会按默认值显示为已关闭；请先重新读取状态。</p>
-            <div class="setting-row"><span>系统代理</span><button class="switch" :class="{on:stateHealth === 'ready' && running,pending:busy}" :disabled="stateHealth !== 'ready' || busy" @click="toggle"><i></i></button></div>
-            <div class="setting-row"><span>TUN 模式</span><button class="switch" :class="{on:stateHealth === 'ready' && tun,pending:busy}" :disabled="stateHealth !== 'ready' || busy" @click="toggleTun"><i></i></button></div>
+            <div class="setting-row"><span>系统代理</span><button class="switch" :class="{on:stateHealth === 'ready' && running,pending:proxyBusy}" :disabled="stateHealth !== 'ready'" @click="toggle"><i></i></button></div>
+            <div class="setting-row"><span>TUN 模式</span><button class="switch" :class="{on:stateHealth === 'ready' && tun,pending:tunBusy}" :disabled="stateHealth !== 'ready'" @click="toggleTun"><i></i></button></div>
             <p v-if="toggleError" class="toggle-error">{{ toggleError }}</p>
             <div class="setting-row clickable" @click="scanLeftovers"><span>旧版代理残留诊断（只读扫描）</span><span class="chev">仅诊断，不自动清理 <Icon name="chevRight"/></span></div>
             <div v-if="leftoverMsg" class="setting-row"><span>{{ leftoverMsg }}</span></div>
@@ -97,7 +97,7 @@
 <script setup>
 import { ref } from 'vue'
 import Icon from './Icon.vue'
-const props = defineProps(['running', 'stateHealth', 'busy', 'toggle', 'tun', 'toggleTun', 'toggleError', 'saveSettings', 'modeList', 'mode', 'setMode', 'call', 'forcedApps', 'saveDns', 'saveLogLevel', 'appVersion', 'updateChecking', 'checkUpdate', 'updateUrl', 'openUpdateDownload', 'updateMsg', 'version', 'openKernelConfig', 'copyPort', 'copyText', 'allowLan', 'leftoverItems', 'leftoverChecked', 'leftoverMsg', 'scanLeftovers', 'cleanLeftovers', 'saveTunSettings', 'markTunDirty', 'saveSubAuto'])
+const props = defineProps(['running', 'stateHealth', 'busy', 'proxyBusy', 'tunBusy', 'toggle', 'tun', 'toggleTun', 'toggleError', 'saveSettings', 'modeList', 'mode', 'setMode', 'call', 'forcedApps', 'saveDns', 'saveLogLevel', 'appVersion', 'updateChecking', 'checkUpdate', 'updateUrl', 'openUpdateDownload', 'updateMsg', 'version', 'openKernelConfig', 'copyPort', 'copyText', 'allowLan', 'leftoverItems', 'leftoverChecked', 'leftoverMsg', 'scanLeftovers', 'cleanLeftovers', 'saveTunSettings', 'markTunDirty', 'saveSubAuto'])
 const autostart = defineModel('autostart')
 const port = defineModel('port')
 const dnsOverride = defineModel('dnsOverride')

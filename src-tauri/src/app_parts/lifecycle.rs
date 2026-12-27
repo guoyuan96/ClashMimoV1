@@ -146,29 +146,23 @@ pub fn run() {
         })
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let quitting = &shared_event.lock_runtime().quitting;
-                if cfg!(target_os = "macos") && !quitting {
-                    // 点 X：不销毁，通知界面播收起动画后 hide，内核常驻；Dock 点击恢复
-                    api.prevent_close();
-                    let _ = window.emit("close-requested", json!({}));
-                    // 主进程兜底：前端 JS 卡死/崩溃时收回调仍 500ms 后直接隐藏（否则点 X 永远关不掉）
-                    let w = window.clone();
-                    let w_fallback = window.clone();
-                    let sh_fb = shared_event.clone();
-                    let sh_fb_err = shared_event.clone();
-                    if let Err(e) = spawn_named("hide-fallback", move || {
-                        std::thread::sleep(Duration::from_millis(500));
-                        if !&sh_fb.lock_runtime().quitting && w.is_visible().unwrap_or(false) {
-                            let _ = w.hide();
-                        }
-                    }) {
-                        // 兜底线程都起不来：立刻按降级路径直接隐藏，不让点 X 关不掉
-                        let _ = w_fallback.hide();
-                        push_log(&sh_fb_err, &format!("level=warning 关闭兜底线程创建失败（{}），已立即隐藏窗口", e));
-                    }
-                } else {
-                    cleanup(&shared_event);
+                // 点 X（红点）与退出是两件事，必须区分（学 Clash Verge）：
+                // - 点 X = CloseRequested：prevent_close + hide，隐藏到后台，
+                //   内核常驻、系统代理/TUN 不动，点 Dock 图标 Reopen 恢复窗口。
+                // - Dock「退出」/Cmd+Q = NSApp terminate，不靠关窗：tao 未实现
+                //   applicationShouldTerminate，终止直达 applicationWillTerminate，
+                //   Tauri 以 RunEvent::Exit（及 ExitRequested）送达，在下面 cleanup
+                //   还原网络、停内核后结束进程。prevent_close 只拦这一次关窗，
+                //   拦不住 NSApp 终止流程，所以 Dock 退出仍一次完全退出。
+                // 已在退出清理中（quitting）时不再拦截关窗，放行窗口销毁。
+                let quitting = shared_event.lock_runtime().quitting;
+                if quitting {
+                    append_core_log_direct("退出清理中收到窗口关闭，放行关窗");
+                    return;
                 }
+                api.prevent_close();
+                let _ = window.hide();
+                append_core_log_direct("点 X 隐藏到后台（不退出，内核常驻）");
             }
         })
         .build(tauri::generate_context!())
@@ -176,7 +170,21 @@ pub fn run() {
         .run(move |app_handle, event| {
             match event {
                 tauri::RunEvent::ExitRequested { .. } => {
+                    // Cmd+Q / Dock「退出」一次完全退出：先直写日志证明事件已触发，再 cleanup
+                    // 还原网络、清终端注入、停内核，随后直接结束进程，不等窗口关闭。
+                    append_core_log_direct("收到 ExitRequested（Cmd+Q/Dock 退出）");
                     cleanup(&shared_run);
+                    std::process::exit(0);
+                }
+                tauri::RunEvent::Exit => {
+                    // macOS Dock「退出」/Cmd+Q 的主路径：NSApp terminate 直达
+                    // applicationWillTerminate，Tauri 送 RunEvent::Exit（不一定有
+                    // ExitRequested）。在此同步 cleanup 还原网络、清终端注入、
+                    // 停内核（内部有界等待、幂等），随后直接结束进程，
+                    // 一次完全退出、不留后台残留。
+                    append_core_log_direct("收到 RunEvent::Exit（Dock 退出/Cmd+Q），退出清理");
+                    cleanup(&shared_run);
+                    std::process::exit(0);
                 }
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen { .. } => {
@@ -189,7 +197,22 @@ pub fn run() {
             }
         });
 }
+fn append_core_log_direct(line: &str) {
+    // 退出清理入口直写文件、不取锁：cleanup 若卡在取锁，日志里仍能看到它已开始。
+    let f = core_log_file();
+    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+    if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
+        let _ = writeln!(fh, "{} {}", chrono::Utc::now().to_rfc3339(), line);
+    }
+}
 fn cleanup(shared: &SharedState) {
+    // 入口先直写日志再取锁：Dock 退出若卡在取锁，日志也能证明 cleanup 已被触发。
+    append_core_log_direct("退出清理入口");
+    if shared.lock_runtime().quitting {
+        append_core_log_direct("退出清理已执行过，跳过重复清理");
+        return;
+    }
+    append_core_log_direct("退出清理开始：还原网络、清终端注入、停内核");
     // 退出还原接管前网络配置：终端注入先同步清（快，不等 networksetup/停内核，超时也不残留 47617）、
     // TUN 意愿置关并落盘（停内核撤 utun/路由，下次启动不自动恢复 TUN）、
     // 系统代理在并行线程里按租约还原接管前原值（接管前死端口只关闭不还原）。
@@ -239,5 +262,6 @@ fn cleanup(shared: &SharedState) {
     for _ in 0..2 {
         if rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err() { break; }
     }
+    append_core_log_direct("退出清理结束");
 }
 

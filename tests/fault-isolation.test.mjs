@@ -135,13 +135,19 @@ test('startup and state failure are represented explicitly instead of defaulting
   const settings = await fs.readFile(new URL('../src/components/SettingsPage.vue', import.meta.url), 'utf8')
   assert.match(main, /import\('\.\/App\.vue'\)/)
   assert.match(html, /startup-fallback/)
+  // 启动页默认隐藏不闪现，失败/超时才显示（2026-12-27 用户反馈闪1秒）
+  assert.match(html, /id="startup-fallback" hidden/)
+  assert.match(main, /fallback\.hidden = false/)
   assert.match(app, /stateHealth = ref\('loading'\)/)
   assert.match(app, /stateHealth\.value = 'error'/)
   assert.match(app, /状态尚未确认/)
   assert.match(home, /stateHealth !== 'ready' \? '状态未知'/)
-  assert.match(home, /:disabled="stateHealth !== 'ready' \|\| busy"/)
+  assert.match(home, /:disabled="stateHealth !== 'ready'" @click="toggle"/)
+  assert.match(home, /pending:proxyBusy/)
+  assert.match(home, /pending:tunBusy/)
   assert.match(settings, /stateHealth !== 'ready' \? '状态未知'/)
-  assert.match(settings, /:disabled="stateHealth !== 'ready' \|\| busy"/)
+  assert.match(settings, /pending:proxyBusy/)
+  assert.match(settings, /pending:tunBusy/)
 })
 
 test('Rust state IPC fails closed on poisoned shared state instead of panicking at its second lock', async () => {

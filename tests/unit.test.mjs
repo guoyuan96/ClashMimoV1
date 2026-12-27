@@ -130,10 +130,10 @@ test('TUN/系统代理开关均不弹确认框（打开系统代理直接接管�
   assert.doesNotMatch(vue, /askConfirm/)
   const toggleFn = vue.slice(vue.indexOf('async function toggle()'), vue.indexOf('// TUN 直接开关'))
   assert.doesNotMatch(toggleFn, /CONFLICT|askConfirm|toggle-force/)
-  assert.match(toggleFn, /call\('toggle', !closing\)/)
+  assert.match(toggleFn, /call\('toggle', want\)/)
   const tunFn = vue.slice(vue.indexOf('async function toggleTun'), vue.indexOf('// 无感切换'))
   assert.doesNotMatch(tunFn, /askConfirm/, 'TUN 开关不得弹确认框')
-  assert.match(tunFn, /call\('tun', !prev\)/)
+  assert.match(tunFn, /call\('tun', want\)/)
   const rs = read('../src-tauri/src/app.rs')
   assert.match(rs, /TUN 开关请求/)
 })
@@ -279,11 +279,11 @@ test('抄ClashVerge 6条: RunState单一事实源+配置事务+内核常驻+模�
   // 6 真机点测清单
   assert.ok(fs.existsSync(new URL('../docs/真机点测清单.md', import.meta.url)))
 })
-test('接管前验节点真通+https测速，防接管后全机没网', () => {
+test('开系统代理立即生效+异步验节点真通，防开关延迟', () => {
   const rs = read('../src-tauri/src/app.rs')
   assert.doesNotMatch(rs, /http:\/\/www\.gstatic\.com/)
   assert.match(rs, /https:\/\/www\.gstatic\.com\/generate_204/)
-  assert.match(rs, /verify_current_node_or_switch\(shared\)\?;\s*\n\s*let b = set_system_proxy/)
+  assert.match(rs, /let b = set_system_proxy\(shared, true\)\?;[\s\S]*?proxy-verify-after-open[\s\S]*?verify_current_node_or_switch\(&shared2\)/)
   assert.match(rs, /未接管系统代理，原代理设置保留/)
   assert.match(rs, /pick_fastest_alive_excluding\(&shared2, &cur\)/)
 })
@@ -633,7 +633,7 @@ test('2026-12-25 代理互斥规范: 只操作主用服务/ProxyLease/状态机/
   assert.match(startAll, /sh\.runtime\.run\.mark_proxy_yielded\(msg\.clone\(\)\)/)
   assert.match(startAll, /本软件与它互斥、不能同时打开，本次未改动任何系统代理设置/)
   assert.match(startAll, /level=warning 打开系统代理已拒绝/)
-  assert.match(startAll, /verify_current_node_or_switch\(shared\)\?;/)
+  assert.match(startAll, /proxy-verify-after-open/)
   assert.match(startAll, /let b = set_system_proxy\(shared, true\)\?;/)
   assert.match(startAll, /if lease_exists \{ let _ = set_system_proxy\(shared, false\); \}/)
   assert.match(startAll, /mark_proxy_active\(svc\)/)
@@ -687,7 +687,7 @@ test('2026-12-25 代理互斥规范: 只操作主用服务/ProxyLease/状态机/
   assert.match(home, /proxyOwnerText/)
   assert.match(home, /proxyStateText/)
   const toggleFn = vue.slice(vue.indexOf('async function toggle()'), vue.indexOf('// TUN 直接开关'))
-  assert.match(toggleFn, /call\('toggle', !closing\)/)
+  assert.match(toggleFn, /call\('toggle', want\)/)
   assert.doesNotMatch(toggleFn, /systemProxyOwner|proxyOwner\s*===/)
 
   // 10) config_tx 并发事务锁：写配置统一串行，指纹只在原子提交成功后更新
@@ -767,7 +767,9 @@ test('transactional hardening: state persistence errors propagate, IPC rollback,
   assert.match(rust, /static STATE_SAVE_LOCK: Mutex<\(\)>/);
   assert.match(rust, /fn restore_state\(shared: &SharedState, previous: &Value\) -> Result<\(\), String>/);
   assert.match(rust, /fn state_file_matches\(expected: &Value\)/);
-  assert.match(dispatch, /let previous_state = shared\.lock\(\)/);
+  assert.match(dispatch, /let previous_state = if is_switch_channel\(channel\)/);
+  assert.match(rust, /PROXY_SWITCH_LOCK/);
+  assert.match(rust, /TUN_SWITCH_LOCK/);
   assert.match(dispatch, /if result\.is_err\(\)/);
   assert.match(dispatch, /restore_state\(shared, &previous_state\)/);
   assert.match(rust, /fn commit_state_guard[\s\S]*?保存状态失败，操作未确认成功/); // P0-001：错误文案在锁外提交函数里
@@ -1078,6 +1080,12 @@ test('TUN助手v5专项审计: sudoers最小权限/只认本app配置/防穿越/
   const rs = read('../src-tauri/src/app.rs')
   // sudoers: 精确三子命令 + Defaults env_reset/!setenv/secure_path；用户名只认 id -un，拒绝 ALL/root
   assert.match(rs, /Defaults!\{h\} env_reset, !setenv, secure_path=/)
+  // 安装失败原因不能丢: osascript 报错在 stderr, 交互命令必须带退出码+stderr, 取消(-128)与脚本失败分开报
+  const sc = read('../src-tauri/src/system_command.rs')
+  assert.match(sc, /o\.stderr/)
+  assert.match(rs, /\(-128\)/)
+  assert.match(rs, /管理员授权被取消/)
+  assert.doesNotMatch(rs, /secure_path=\\\\"/)
   assert.match(rs, /NOPASSWD: \{h\} start, \{h\} stop, \{h\} status/)
   assert.match(rs, /run_cmd\("\/usr\/bin\/id", &\["-un"\]\)/)
   assert.match(rs, /user == "root" \|\| user == "ALL"/)
@@ -1135,4 +1143,42 @@ test('审计修复: tunnels/合并键堵死, geo固定校验, 助手v5自检, st
   const gi = read('../.gitignore')
   assert.match(gi, /\*\.bak-\*/)
   assert.match(gi, /\.backup-\*\//)
+})
+
+test('点X隐藏后台不退出, Dock退出/Cmd+Q完全退出停内核', () => {
+  const rs = read('../src-tauri/src/app.rs')
+  // Dock退出/Cmd+Q: ExitRequested 直写日志 + cleanup 后 process::exit
+  assert.match(rs, /RunEvent::ExitRequested \{ \.\. \} => \{[\s\S]*?append_core_log_direct\("收到 ExitRequested[\s\S]*?cleanup\(&shared_run\);\s*\n\s*std::process::exit\(0\);/)
+  // macOS Dock/Cmd+Q 主路径是 RunEvent::Exit (NSApp terminate 直达 WillTerminate):
+  // 同步 cleanup 后直接结束进程, 一次完全退出
+  assert.match(rs, /RunEvent::Exit => \{[\s\S]*?append_core_log_direct\("收到 RunEvent::Exit（Dock 退出\/Cmd\+Q）[\s\S]*?cleanup\(&shared_run\);\s*\n\s*std::process::exit\(0\);/)
+  // 点 X = CloseRequested: prevent_close + hide 隐藏后台, 不 cleanup 不退出;
+  // 已在退出清理中 (quitting) 才放行关窗
+  assert.match(rs, /WindowEvent::CloseRequested \{ api, \.\. \} = event \{[\s\S]*?let quitting = shared_event\.lock_runtime\(\)\.quitting;[\s\S]*?api\.prevent_close\(\);\s*\n\s*let _ = window\.hide\(\);[\s\S]*?append_core_log_direct\("点 X 隐藏到后台（不退出，内核常驻）"\)/)
+  assert.doesNotMatch(rs, /prevent_exit\(\)/)
+  // cleanup 入口先直写日志再取锁, Dock 退出卡锁也能定位
+  assert.match(rs, /fn cleanup\(shared: &SharedState\) \{\s*\n\s*\/\/ 入口先直写日志再取锁[\s\S]*?append_core_log_direct\("退出清理入口"\);\s*\n\s*if shared\.lock_runtime\(\)\.quitting/)
+  // 退出清理直写日志不取锁, 卡锁也能定位
+  assert.match(rs, /append_core_log_direct\("退出清理开始/)
+  // stop_core 句柄为空也要停: 助手 stop + 按 pid 核对命令行 kill + 等端口释放
+  assert.match(rs, /子进程句柄为空不等于内核不在[\s\S]*?run_tun_helper\(&\["stop"\]\)[\s\S]*?is_own_core_cmdline\(&cmd\)[\s\S]*?wait_ports_free\(shared, 5\)/)
+})
+
+test('开关独立准确: 各自busy/锁/最后点击排队, TUN先装助手再写意愿', () => {
+  const vue = read('../src/App.vue')
+  const rs = read('../src-tauri/src/app.rs')
+  assert.match(vue, /proxyBusy = ref\(false\), tunBusy = ref\(false\)/)
+  assert.match(vue, /proxyDesired = target/)
+  assert.match(vue, /tunDesired = target/)
+  assert.match(rs, /static PROXY_SWITCH_LOCK/)
+  assert.match(rs, /static TUN_SWITCH_LOCK/)
+  assert.match(rs, /proxy_busy: u32/)
+  const tunBranch = rs.slice(rs.indexOf('"tun" =>'), rs.indexOf('"mode" =>'))
+  assert.ok(tunBranch.indexOf('ensure_tun_helper') < tunBranch.indexOf('o.insert("tun"'), 'TUN 必须先装助手再写意愿')
+})
+
+test('打开不显示黄色读取提示: 状态横幅只在error时出现', () => {
+  const vue = read('../src/App.vue')
+  assert.match(vue, /v-if="stateHealth === 'error'" class="state-health-banner"/)
+  assert.doesNotMatch(vue, /正在读取应用状态/)
 })

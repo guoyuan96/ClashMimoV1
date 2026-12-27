@@ -15,10 +15,21 @@ pub(super) fn run_cmd(cmd: &str, args: &[&str]) -> (bool, String) {
 }
 
 /// 需要用户交互的命令（如 osascript 弹管理员授权框）：不能按秒超时，保留阻塞读取。
+/// 失败必须带退出码 + stderr：osascript 的报错（含用户取消 -128）全在 stderr，
+/// 只取 stdout 会让 error.log 只剩空原因，无法区分授权取消与安装脚本失败
+/// （真机 2026-12-27 19:41 TUN 助手安装失败日志为空即此因）。
 pub(super) fn run_cmd_interactive(cmd: &str, args: &[&str]) -> (bool, String) {
     match Command::new(cmd).args(args).output() {
-        Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string()),
-        Err(e) => (false, e.to_string()),
+        Ok(o) if o.status.success() => (true, String::from_utf8_lossy(&o.stdout).to_string()),
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            let detail = [stderr.trim(), stdout.trim()].into_iter()
+                .filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+            (false, format!("退出码 {:?}：{}", o.status.code(),
+                if detail.is_empty() { "（无输出）".to_string() } else { detail }))
+        }
+        Err(e) => (false, format!("启动命令失败（{}）：{}", cmd, e)),
     }
 }
 
@@ -80,6 +91,14 @@ mod tests {
         let (ok, output) = run_cmd("/bin/sh", &["-c", "printf vcm-ok"]);
         assert!(ok);
         assert_eq!(output, "vcm-ok");
+    }
+
+    #[test]
+    fn interactive_failure_captures_stderr_and_code() {
+        // osascript 取消/报错都在 stderr；只取 stdout 会丢原因（2026-12-27 TUN 助手真机）
+        let (ok, output) = run_cmd_interactive("/bin/sh", &["-c", "echo 'User canceled. (-128)' >&2; exit 1"]);
+        assert!(!ok);
+        assert!(output.contains("退出码 Some(1)") && output.contains("(-128)"), "{}", output);
     }
 
     #[test]

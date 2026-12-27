@@ -1,3 +1,33 @@
+## 2026-12-27 点 X 与退出区分修复
+- 现象：点 X 也完全退出，与 Dock「退出」无区别，用户指出 X 关闭和退出不同。
+- 根源：上一版把 CloseRequested 与退出合并（关窗即 cleanup+exit），定位错误。点 X=CloseRequested；Dock 退出/Cmd+Q=NSApp terminate，tao 未实现 applicationShouldTerminate，终止直达 WillTerminate，Tauri 以 RunEvent::Exit/ExitRequested 送达，prevent_close 只拦单次关窗、拦不住终止。
+- 修复（学 Clash Verge）：CloseRequested 未退出中→prevent_close+hide 隐藏后台、内核常驻、Dock 点击 Reopen 恢复，quitting 中放行；ExitRequested/RunEvent::Exit→cleanup 还原网络停内核后 exit(0) 一次完全退出。备份 *.bak-20261227-xhide。
+- 验证：VM Node 全量 93 项 92 过 1 跳过 0 失败，已同步 Mac；Rust 编译/打包/真机未验。打包后验点 X 后台仍在、Dock 恢复、Dock 退出一次全消失且 core.log 有退出清理开始/结束。
+
+## 2026-12-27 security 篡改密文测试偶发失败
+
+- 现象：`sub_url_wrong_or_missing_key_keeps_ciphertext` 断言 errs.len() left 0 right 1（security.rs:471）。
+- 根源：测试改 Base64 倒数第二字符模拟篡改，密文长度使该字符只含填充位时，A↔B 解码后字节不变，解密成功不报错——断言写法问题，非加密代码问题。
+- 修复：解码后翻转中间密文字节再编码，篡改必然生效。备份 security.rs.bak-20261227-tamperfix。
+- 验证：VM Node 93 项 92 过 1 跳过；Rust 真机 cargo test 待重跑打包确认。
+
+## 2026-12-27 Dock 图标退出不触发 cleanup
+- 现象：Dock 图标右键「退出」（非点 X）后仍后台运行、要点第二次，core.log 无退出清理记录。
+- 根源：Dock 退出先关窗，旧 CloseRequested prevent_close+hide 取消终止，ExitRequested 未触发，cleanup 不跑、内核残留。
+- 修复：CloseRequested 不再拦截，直写日志→cleanup→exit(0)；ExitRequested 同路；Exit 兜底；cleanup 入口先直写日志再取锁。备份 *.bak-20261227-dockquit。
+- 验证：Node 全量 91 项 90 过 1 跳过 0 失败，已同步 Mac；打包与 Dock 真机退出未验。
+
+## 2026-12-27 退出进程未结束定位修复
+- 证据：18:37 新包启动内核常驻，core.log 无退出清理记录，运行应用列表无界面进程。点 X 按设计隐藏后台+内核常驻；Cmd+Q 才完全退出。
+- 根源三处：CloseRequested 用 &guard.quitting 持 runtime 锁进 cleanup 可同线程死锁；stop_core 子进程句柄为空直接返回不杀内核（认领/root 标记丢失时残留）；cleanup 无入口日志无法定位。
+- 修复：quitting 复制 bool；stop_core 句柄为空先助手 stop 再按 pid 核对命令行 kill 并等端口释放；cleanup 入口/结束直写 core.log 不取锁。备份 *.bak-20261227-exitfix。
+- 验证：回归断言已加；打包真机 Cmd+Q 后查活动监视器无 clash-mimo-v1/mihomo、core.log 有退出清理开始/结束。
+
+## 2026-12-27 退出要点两次、后台残留
+- 现象：ClashMimoV1 已退出仍在后台运行，要点第二次。根源：Cmd+Q/Dock 退出时窗口 CloseRequested 的 prevent_close（点 X 隐藏到后台）取消了终止，ExitRequested 只 cleanup 不结束进程。
+- 修复：lifecycle.rs ExitRequested 中 cleanup 后 std::process::exit(0) 一次完全退出；点 X 隐藏不变；无托盘。备份 lifecycle.rs/tests/unit.test.mjs/README.md/BUG_LOG.md 各 .bak-20261227-quitonce。
+- 验证：VM Node 全量 91 项 90 过 1 跳过 0 失败（新增回归断言）；Rust 编译/打包/真机 Cmd+Q 未验，需 Mac 打包后验。
+
 ## 2026-12-27 未签名发布准备：第三方许可随包/文档实体化/发布说明
 - 决定：不买开发者账号，不签名不公证，未签名发布，右键打开说明写进 RELEASE_NOTES.md；DMG 打包与 GitHub Release 步骤见 docs/RELEASE.md。
 - 第三方许可：新增 licenses/THIRD_PARTY_NOTICES.md + licenses/GPL-3.0.txt（mihomo v1.19.35 与 geo 数据 GPL-3.0、固定 commit/哈希），tauri.conf.json resources 加入 LICENSE/RELEASE_NOTES/licenses，打包后在 Contents/Resources/。
@@ -702,3 +732,14 @@
 - 工程目录改名：`~/Desktop/VueClashMimoGPT` → `~/Desktop/ClashMimoV1`（目标不存在已确认）；README 当前口径与打包命令同步 `cd ~/Desktop/ClashMimoV1`、产物 `ClashMimoV1.app`；数据目录 `VueClashMimoV1` 与 identifier `com.guoyuan.vueclashmimo.gptv1` 不变。历史条目中的旧路径保留原样。
 - 顺带修复：`runstate.rs` snapshot_with 引用不存在的 core_pid（现存编译错误，cargo check 实测），改按 core_running 判 mode。
 - 备份：各改动文件 `.bak-20261227-hotsec`。验证：security 单测 4/4、state_store 新增 2 项、Node 契约 tests/security.test.mjs 3/3、Node 签→Rust 验跨语言通过、cargo check aarch64-apple-darwin --all-targets 通过（6 原有警告）。未打包/未真机：打包后验签名热更新、篡改回打包界面、state.json 只有 urlEnc 且刷新订阅正常、私钥文件权限 0600。
+
+## 2026-12-27 退出清理没跑
+根源：macOS 点 X 只 prevent_close+hide，不触发 ExitRequested，cleanup 不跑、日志无记录、内核后台常驻。修复：CloseRequested 与 ExitRequested 同路 cleanup 后 exit(0)，Exit 兜底，事件直写日志。Node 测试 91 项 90 过 1 跳过 0 失败；未打包真机验证。
+
+## 2026-12-27 开关独立无延迟 + TUN 助手安装日志（VM 修复，19:52 同步 Mac，未打包真机验证）
+- 开关要点 2-3 次根源：前端系统代理/TUN 共用 busy，一个处理中另一个点击被忽略；后端全局写锁 try_lock，第二个开关被拒绝回滚；3 秒刷新覆盖乐观状态；系统代理打开同步等真流量验证（最长 8 秒×多轮）；并行回滚误伤另一个开关。修复：前端拆 proxyBusy/tunBusy 与 proxyDesired/tunDesired，后端拆 PROXY_SWITCH_LOCK/TUN_SWITCH_LOCK 可并行、同开关连点以最后一次为准，系统代理先写并回读确认立即生效、真流量验证异步，取消全局 previous_state 回滚，proxy_busy 改计数器，TUN 关闭轮询 150ms→100ms。
+- TUN 助手安装失败日志为空根源：osascript 报错与用户取消 -128 全在 stderr，run_cmd_interactive 只取 stdout。修复：失败带退出码+stderr+stdout，区分「管理员授权被取消」与安装脚本具体失败，授权前记日志，密码框加说明 prompt，sudoers secure_path 引号修正；先装助手成功后才写 TUN 意愿，失败不改状态、不重载普通内核、不动系统代理。用户已决定用助手安装：首次开 TUN 输一次管理员密码，装好后开/关零密码。
+- 同步：Mac 离线期间修复在 VM 副本，19:52 同步 12 文件（src/App.vue、src/components/HomePage.vue、src/components/SettingsPage.vue、src-tauri/src/app.rs、src-tauri/src/app_parts/ipc_dispatch.rs、core_tun.rs、base.rs、proxy_system.rs、src-tauri/src/system_command.rs、tests/unit.test.mjs、tests/fault-isolation.test.mjs、README.md），Mac 原文件备份 `.bak-20261227-switchsync`。验证：Node 全量 92 项 91 过 1 跳过 0 失败（VM）；Rust 编译/打包/真机未验，待 Mac 打包后验开关一次生效、首次 TUN 输密码装助手后零密码。
+
+## 2026-12-27 打开黄色「正在读取应用状态」提示去掉（已同步 Mac，未打包真机验证）
+- 根源：App.vue 状态横幅 `state-health-banner` 在 stateHealth!=='ready' 时显示，loading 阶段即出黄色条。修复：横幅只在 stateHealth==='error' 时显示（保留失败原因+重新读取按钮），loading 不再显示任何提示。备份 App.vue/unit.test.mjs `.bak-20261227-noloadingbanner`。验证：Node 全量 93 项 92 过 1 跳过 0 失败（VM，新增回归断言）；Mac App.vue 回读与 VM 一致。打包后验打开无黄色条。

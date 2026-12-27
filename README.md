@@ -1,3 +1,31 @@
+## 2026-12-27 点 X 与退出区分修复（未打包、未真机验证）
+
+- 现象：点 X（红点）也完全退出，与 Dock「退出」无区别。用户指出 X 关闭和退出是不同的。
+- 根源：上一版把 CloseRequested 与退出合并处理（关窗即 cleanup+exit），定位错误。点 X 是 WindowEvent::CloseRequested；Dock「退出」/Cmd+Q 是 NSApp terminate，tao 未实现 applicationShouldTerminate，终止直达 applicationWillTerminate，Tauri 以 RunEvent::Exit（及 ExitRequested）送达，prevent_close 只拦单次关窗、拦不住 NSApp 终止。
+- 修复（学 Clash Verge）：CloseRequested 且未在退出中 → api.prevent_close() + window.hide()，隐藏到后台、内核常驻、代理/TUN 不动，Dock 点击 Reopen 恢复；quitting 中放行关窗。ExitRequested 与 RunEvent::Exit → cleanup（还原网络、清终端注入、停内核）后 process::exit(0)，一次完全退出。
+- 备份：lifecycle.rs/tests/unit.test.mjs/README.md 各 .bak-20261227-xhide。
+- 验证：Node 全量 93 项 92 过 1 跳过 0 失败；Rust 编译/打包/真机未验。打包后验：点 X 窗口消失但活动监视器 clash-mimo-v1/mihomo 仍在、点 Dock 图标窗口恢复；Dock 右键退出一次两进程全消失，core.log 有「收到 RunEvent::Exit/ExitRequested → 退出清理开始 → 退出清理结束」。
+
+## 2026-12-27 Dock 图标退出不触发 cleanup 定位修复（未打包、未真机验证）
+
+- 现象：用户在 Dock 图标右键「退出」，不是点 X；退出后仍后台运行、要点第二次，core.log 无「退出清理开始/结束」。
+- 根源：Dock「退出」/Cmd+Q 时 macOS 先请求关窗，旧代码在 CloseRequested 里 prevent_close+hide，等于取消这次终止，RunEvent::ExitRequested 没机会触发，cleanup 不跑、内核常驻；窗口已隐藏后第二次 Dock 退出才真正退出。拦截代码与点 X 共用同一事件处理，但触发入口是 Dock。
+- 修复：CloseRequested 绝不 prevent_close，直写日志「收到窗口关闭（点 X 或 Dock 退出关窗）」→ cleanup（还原网络、清终端注入、停内核）→ process::exit(0)；ExitRequested 同路；RunEvent::Exit 兜底补跑；cleanup 入口先直写「退出清理入口」再取锁。下方旧条目「点 X 仍隐藏到后台不变」已作废，现点 X 与 Dock 退出都完全退出。
+- 备份：lifecycle.rs/tests/unit.test.mjs/README.md/BUG_LOG.md 各 .bak-20261227-dockquit（Mac 与 VM）。
+- 验证：Node 全量 91 项 90 过 1 跳过 0 失败；Rust 编译/打包/Dock 真机退出未验，需 Mac 打包后 Dock 右键退出一次，查活动监视器无 clash-mimo-v1/mihomo、core.log 有「收到窗口关闭/ExitRequested → 退出清理入口 → 退出清理开始 → 退出清理结束」。
+
+## 2026-12-27 启动页闪现修复（未打包、未真机验证）
+
+- 根源：index.html 启动兜底页默认可见，main.js 挂载成功后才隐藏，正常启动也闪约1秒。
+- 修复：启动页默认 hidden，界面直接出；bootstrap 失败/自检空白才显示，另加4秒超时兜底（主模块加载失败时显示）。
+- 验证：Node 全量 91 项 90 过 1 跳过 0 失败（新增默认隐藏回归断言）；需 Mac 重新打包后验启动不闪。
+
+## 2026-12-27 退出要点两次修复（未打包、未真机验证）
+
+- 根源：Cmd+Q / Dock「退出」时，窗口 CloseRequested 的 prevent_close（点 X 隐藏到后台）把这次终止取消，cleanup 后进程仍残留后台，要点第二次退出。
+- 修复：RunEvent::ExitRequested 里 cleanup（还原网络、清终端注入、停内核）后直接 std::process::exit(0)，一次完全退出；点 X 仍隐藏到后台不变。无托盘图标需清理。
+- 验证：Node 全量 91 项 90 过 1 跳过 0 失败（新增退出一次回归断言）；VM 无 cargo，Rust 编译/打包/真机 Cmd+Q 未验，需 Mac 打包后验一次退出无后台残留。
+
 ## 2026-12-27 未签名发布准备（当前口径）
 
 - 决定：不购买 Apple 开发者账号，**不签名、不公证**，按未签名发布。用户首次打开用右键「打开」，说明见 `RELEASE_NOTES.md`；打包 DMG 与 GitHub Release 步骤见 `docs/RELEASE.md`。
@@ -362,3 +390,6 @@ V2 独立：工程 ~/Desktop/VueClashMimoV2、数据 ~/Library/Application Suppo
 - P2 日志实时推送：应用日志批量推送 `log-batch`（error/warning 立即、其余 500ms 合并，带 seq 去重），前端增量追加；内核 stdout 直写 core.log 的行仍靠 logs 轮询校准（未做文件尾随推送）。
 - P2 前端拆组件：新增 `components/ConnectionsPage.vue`；格式化函数抽到 `src/format.js`（fmtGB/fmtExpire/pct/fmtBytes）。App.vue 仍是大文件，六页状态/逻辑未进一步拆分。
 - 测试：Rust 新增 verdict/权威字段/effects/连接脱敏/自动更新到期/用量解析单测；`tests/unit.test.mjs` 新增 5 组 P1/P2 契约测试并更新通道计数 18/56。VM 无 cargo、Mac 无终端权限，本轮未跑完整 `npm test`/`cargo test`/真机点测，需打包后在 Mac 验证（见 BUG_LOG 未验证项）。
+- 2026-12-27 TUN 助手安装失败日志为空修复：`run_cmd_interactive` 失败带退出码+stderr（osascript 报错/取消 -128 全在 stderr，旧写法只取 stdout）；授权取消与安装脚本失败分开提示；sudoers secure_path 引号修正；授权前记日志。真机 19:41 失败时助手文件未落地、约 3 秒即失败，旧日志无法区分取消与脚本错误。未打包真机验证。
+- 2026-12-27 开关独立准确修复：系统代理/TUN 各自 busy 与后端锁，可同时操作互不等待；同开关连点以最后一次点击排队生效，3 秒刷新不覆盖乐观状态；系统代理先写并回读、真流量验证异步换节点，不再同步等出口 IP；TUN 先装特权助手再写 tun 意愿，取消/失败不重载普通内核。TUN 零密码边界：macOS 虚拟网卡需 root，未签名无开发者账号时首次装助手必须输一次管理员密码（同 Clash Verge），装好后零密码；真正首次零密码需 NetworkExtension+开发者账号签名授权。Node 测试 92 项 91 过 1 跳过；VM 缺 gdk-3.0 未跑 cargo，真机未验证。
+- 2026-12-27 打开不再显示黄色「正在读取应用状态」提示：状态横幅只在读取失败（error）时出现并保留重新读取按钮，loading 阶段无提示。Node 测试 93 项 92 过 1 跳过；未打包真机验证。

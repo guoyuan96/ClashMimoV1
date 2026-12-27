@@ -15,10 +15,10 @@ static PROXY_OP_LOCK: Mutex<()> = Mutex::new(());
 // 切换系统的代理端口/开关期间置位，看门狗看到就跳过本轮，避免把“正在写”误判成“被外部关闭”。
 struct ProxyBusyGuard(SharedState);
 impl Drop for ProxyBusyGuard {
-    fn drop(&mut self) { lock_bg(&self.0).runtime.proxy_busy = false; }
+    fn drop(&mut self) { let mut sh=lock_bg(&self.0); sh.runtime.proxy_busy=sh.runtime.proxy_busy.saturating_sub(1); }
 }
 fn proxy_busy_guard(shared: &SharedState) -> ProxyBusyGuard {
-    shared.lock_runtime().proxy_busy = true;
+    shared.lock_runtime().proxy_busy += 1;
     ProxyBusyGuard(shared.clone())
 }
 // 只读单个网络服务的 Web/HTTPS/SOCKS 三个系统代理项（2026-12-25 规范：范围统一为主用服务/租约服务）。

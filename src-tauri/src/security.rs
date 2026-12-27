@@ -463,10 +463,12 @@ mod tests {
         let disk2 = encrypt_state_urls(&state, &dir2).unwrap();
         let mut tampered = disk2.clone();
         let enc = tampered["subscriptions"][0]["urlEnc"].as_str().unwrap().to_string();
-        let mut chars: Vec<char> = enc.chars().collect();
-        let last = chars.len() - 2;
-        chars[last] = if chars[last] == 'A' { 'B' } else { 'A' };
-        tampered["subscriptions"][0]["urlEnc"] = json!(chars.into_iter().collect::<String>());
+        // 翻转密文字节再编码：改 Base64 末尾字符可能只动填充位，解码后不变
+        let mut packed = b64_decode(enc.strip_prefix(URL_ENC_PREFIX).unwrap()).unwrap();
+        let mid = packed.len() / 2;
+        packed[mid] ^= 0xFF;
+        tampered["subscriptions"][0]["urlEnc"] =
+            json!(format!("{}{}", URL_ENC_PREFIX, b64_encode(&packed)));
         let errs = decrypt_state_urls(&mut tampered, &dir2);
         assert_eq!(errs.len(), 1);
         assert!(tampered["subscriptions"][0].get("url").is_none());

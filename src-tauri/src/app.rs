@@ -547,11 +547,13 @@ mod tests {
         for ch in ["state", "logs", "proxies", "delay", "speedtest", "proxy-info", "version", "node-detail", "rules-info", "network-info"] {
             assert!(!is_mutating_channel(ch), "{} 应归类为只读命令", ch);
         }
-        let a = MutateOpGuard::acquire(&MUTATE_OP_LOCK).unwrap();
-        let err = MutateOpGuard::acquire(&MUTATE_OP_LOCK).err().unwrap();
+        // 系统代理与 TUN 独立：两开关可同时持有；其他写命令与开关互斥
+        let a = MutateOpGuard::acquire("toggle").unwrap();
+        let b = MutateOpGuard::acquire("tun").unwrap();
+        let err = MutateOpGuard::acquire("settings").err().unwrap();
         assert!(err.contains("另一个写操作正在进行中"), "{}", err);
-        drop(a);
-        let _b = MutateOpGuard::acquire(&MUTATE_OP_LOCK).unwrap();
+        drop(a); drop(b);
+        let _c = MutateOpGuard::acquire("settings").unwrap();
     }
 
     #[test]

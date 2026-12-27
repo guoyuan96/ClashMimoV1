@@ -72,8 +72,8 @@
           <!-- 左列：网络设置 + 代理模式 + 内核 -->
           <div class="p-right-col">
             <div class="p-card">
-              <div class="p-net-row"><span class="p-net-text"><b>系统代理</b><small>开机自动接管系统代理</small></span><button class="switch" :class="{on:stateHealth === 'ready' && running,pending:busy}" :disabled="stateHealth !== 'ready' || busy" @click="toggle"><i></i></button></div>
-              <div class="p-net-row last"><span class="p-net-text"><b>TUN 模式</b><small>虚拟网卡 · 全局接管流量</small></span><button class="switch" :class="{on:stateHealth === 'ready' && tun,pending:busy}" :disabled="stateHealth !== 'ready' || busy" @click="toggleTun"><i></i></button></div>
+              <div class="p-net-row"><span class="p-net-text"><b>系统代理</b><small>开机自动接管系统代理</small></span><button class="switch" :class="{on:stateHealth === 'ready' && running,pending:proxyBusy}" :disabled="stateHealth !== 'ready'" @click="toggle"><i></i></button></div>
+              <div class="p-net-row last"><span class="p-net-text"><b>TUN 模式</b><small>虚拟网卡 · 全局接管流量</small></span><button class="switch" :class="{on:stateHealth === 'ready' && tun,pending:tunBusy}" :disabled="stateHealth !== 'ready'" @click="toggleTun"><i></i></button></div>
               <p v-if="toggleError" class="toggle-error">{{ toggleError }}</p>
             </div>
             <div class="p-card p-mode-card">
@@ -98,7 +98,7 @@
 <script setup>
 import { computed } from 'vue'
 import Icon from './Icon.vue'
-const props = defineProps(['running', 'stateHealth', 'switching', 'coreUptime', 'busy', 'testCurrentNode', 'tun', 'flagText', 'currentNode', 'displayNode', 'cleanNodeName', 'testing', 'delayClass', 'delayMs', 'nodeDetail', 'nodeTypes', 'autoSelectNodes', 'pickAutoNode', 'nodeLabel', 'delays', 'homeFastestNodes', 'ipLoading', 'loadIpInfo', 'copyText', 'ipInfo', 'ipError', 'ipPlaceCn', 'toggle', 'toggleTun', 'toggleError', 'proxyOther', 'activeService', 'proxyOwner', 'proxyState', 'proxyError', 'externalReleased', 'manualRequired', 'modeTiles', 'mode', 'setMode', 'coreRunning', 'version', 'rulesInfo', 'openKernelConfig'])
+const props = defineProps(['running', 'stateHealth', 'switching', 'coreUptime', 'busy', 'proxyBusy', 'tunBusy', 'testCurrentNode', 'tun', 'flagText', 'currentNode', 'displayNode', 'cleanNodeName', 'testing', 'delayClass', 'delayMs', 'nodeDetail', 'nodeTypes', 'autoSelectNodes', 'pickAutoNode', 'nodeLabel', 'delays', 'homeFastestNodes', 'ipLoading', 'loadIpInfo', 'copyText', 'ipInfo', 'ipError', 'ipPlaceCn', 'toggle', 'toggleTun', 'toggleError', 'proxyOther', 'activeService', 'proxyOwner', 'proxyState', 'proxyError', 'externalReleased', 'manualRequired', 'modeTiles', 'mode', 'setMode', 'coreRunning', 'version', 'rulesInfo', 'openKernelConfig'])
 // 只展示后端下发的状态文案，不在前端判断代理所有权/互斥
 const proxyOwnerText = computed(() => ({ ours: '本软件', off: '未启用', other: (props.proxyOther || '其他代理软件'), unknown: '未知（无法识别主用服务）' }[props.proxyOwner] || '未知'))
 const proxyStateText = computed(() => ({ off: '已关闭', starting: '启动中', active: '已接管', yielded: '已让出', failed: '失败' }[props.proxyState] || '未知'))

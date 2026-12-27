@@ -16,7 +16,7 @@ pub struct RuntimeDomain {
     // 接管前终端注入签名行（文件名, 整行）：关系统代理/退出时先清本软件注入、再还原这些行；
     // 还原后保留记录，二次清除时豁免这些行，绝不把刚还原的接管前配置又删掉。
     terminal_previous: Vec<(String, String)>,
-    proxy_busy: bool,
+    proxy_busy: u32,
     tun_learn_deadline: i64,
     config_fingerprint: u64,
     core_log_offset: u64,
@@ -74,7 +74,7 @@ impl Shared {
     fn new(state: Value, recovered_from: Vec<String>, run: RunState) -> Self {
         Self {
             data: Mutex::new(DataDomain { state, recovered_from, last_unsupported_key: String::new() }),
-            runtime: Mutex::new(RuntimeDomain { core: None, core_pid: 0, core_started_at: 0, run, quitting: false, proxy_lease: None, terminal_previous: Vec::new(), proxy_busy: false, tun_learn_deadline: 0, config_fingerprint: 0, core_log_offset: u64::MAX, restart_fails: 0, restart_next_at: 0 }),
+            runtime: Mutex::new(RuntimeDomain { core: None, core_pid: 0, core_started_at: 0, run, quitting: false, proxy_lease: None, terminal_previous: Vec::new(), proxy_busy: 0, tun_learn_deadline: 0, config_fingerprint: 0, core_log_offset: u64::MAX, restart_fails: 0, restart_next_at: 0 }),
             stats: Mutex::new(StatsDomain { last_totals: (0, 0, 0), speed: json!({}), last_proxy_speed: None, traffic: None, traffic_dirty: false, traffic_saved_at: 0, traffic_prev: HashMap::new(), node_switch_at: 0, node_switching: false }),
             ui: Mutex::new(UiDomain { logs: Vec::new(), poll_fail_logged: false, last_callback_alert_at: 0, log_write_count: 0, app: None, net_cache: None, proxy_cache: None, last_error_log_key: String::new(), last_error_log_at: 0, log_seq: 0, log_pending: Vec::new(), log_last_emit_ms: 0, pending_focus: false }),
         }

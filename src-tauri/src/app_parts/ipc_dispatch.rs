@@ -1,10 +1,11 @@
 // ---- 桥接分发：通道名/参数/返回与 Electron 版 IPC 一致 ----
 fn arg_str(arg: &Value) -> String { crate::ipc::string_arg(arg) } // 类型化参数解析集中在 ipc.rs
-/// P0-001/P0-003 命令级事务：会改持久状态或系统副作用的 IPC 命令全局串行（try_lock，重复点击立即返回冲突）。
-/// 原因：dispatch 末尾的「失败回滚 previous_state」只在没有其它写命令并发时才正确，否则会把并发成功命令
-/// 的修改一起回滚；同一开关重复点击（toggle/tun/settings/订阅管理）也不再交叉执行。
-/// 读命令（state/logs/proxies/测速/查 IP/网络信息等）不取此锁，90 秒测速不会阻塞 1 秒一次的界面轮询。
-static MUTATE_OP_LOCK: Mutex<()> = Mutex::new(());
+/// 写命令事务锁（2026-12-27 开关独立修复）：系统代理与 TUN 各一把锁，可同时操作、
+/// 互不等待；同开关重复点击排队执行（不拒绝、不回滚）。其他写命令与开关互斥，
+/// 避免设置/订阅改配置时与开关交叉。读命令不取锁。
+static MUTATE_RW_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static PROXY_SWITCH_LOCK: Mutex<()> = Mutex::new(());
+static TUN_SWITCH_LOCK: Mutex<()> = Mutex::new(());
 fn is_mutating_channel(channel: &str) -> bool {
     !matches!(channel,
         "state" | "logs" | "proxies" | "rules-info" | "network-info" | "wifi-info" | "proxy-leftovers"
@@ -14,23 +15,49 @@ fn is_mutating_channel(channel: &str) -> bool {
         | "tx-status" | "diagnostics" | "link-diag" | "node-health" | "helper-integrity" | "global-script-status"
         | "connections")
 }
-struct MutateOpGuard<'a> { _guard: std::sync::MutexGuard<'a, ()> }
-impl<'a> MutateOpGuard<'a> {
-    fn acquire(lock: &'a Mutex<()>) -> Result<Self, String> {
-        lock.try_lock().map(|g| MutateOpGuard { _guard: g }).map_err(|_| {
-            "另一个写操作正在进行中（系统代理/TUN/设置/订阅管理等），请等它完成后再试（本次操作未执行、未提交）".to_string()
-        })
+#[allow(dead_code)] // 字段只为持有锁 guard 到操作结束，不读取
+enum MutateRwGuard {
+    Read(std::sync::RwLockReadGuard<'static, ()>),
+    Write(std::sync::RwLockWriteGuard<'static, ()>),
+}
+struct MutateOpGuard {
+    _rw: Option<MutateRwGuard>,
+    _switch: Option<std::sync::MutexGuard<'static, ()>>,
+}
+impl MutateOpGuard {
+    fn acquire(channel: &str) -> Result<Self, String> {
+        if channel == "toggle" || channel == "toggle-force" {
+            let switch = PROXY_SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let rw = MUTATE_RW_LOCK.read().unwrap_or_else(|e| e.into_inner());
+            return Ok(Self { _rw: Some(MutateRwGuard::Read(rw)), _switch: Some(switch) });
+        }
+        if channel == "tun" {
+            let switch = TUN_SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let rw = MUTATE_RW_LOCK.read().unwrap_or_else(|e| e.into_inner());
+            return Ok(Self { _rw: Some(MutateRwGuard::Read(rw)), _switch: Some(switch) });
+        }
+        if is_mutating_channel(channel) {
+            let rw = MUTATE_RW_LOCK.try_write().map_err(|_| {
+                "另一个写操作正在进行中，请等它完成后再试（本次操作未执行、未提交）".to_string()
+            })?;
+            return Ok(Self { _rw: Some(MutateRwGuard::Write(rw)), _switch: None });
+        }
+        Ok(Self { _rw: None, _switch: None })
     }
 }
+fn is_switch_channel(channel: &str) -> bool { matches!(channel, "toggle" | "toggle-force" | "tun") }
 fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, String> {
     if !crate::ipc::known_channel(channel) {
         return Err(format!("未知接口：{}（INVALID_ARG）", channel));
     }
     // P0-001：写命令串行（在读取 previous_state 之前取锁，持到回滚结束后释放）
-    let _mutate_guard = if is_mutating_channel(channel) { Some(MutateOpGuard::acquire(&MUTATE_OP_LOCK)?) } else { None };
+    let _mutate_guard = MutateOpGuard::acquire(channel)?;
     // IPC 命令级状态事务：任何分支返回错误且已改变持久状态时，统一恢复原快照。
     // 分支自身若已完成补偿，状态相同，不会重复回滚。
-    let previous_state = shared.lock().map_err(|_| "状态锁已中毒".to_string())?.state.clone();
+    // 开关有自己的补偿回滚，不做全局 previous_state 回滚：两开关并行时，
+    // 一个失败绝不能把另一个刚成功的状态一起还原。
+    let previous_state = if is_switch_channel(channel) { Value::Null }
+        else { shared.lock().map_err(|_| "状态锁已中毒".to_string())?.state.clone() };
     let result = (|| -> Result<Value, String> {
     match channel {
         "client-error" => {
@@ -284,7 +311,20 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                     Err(e) => push_log(shared, &format!("level=warning 关 TUN 前最后学习失败（已学到的规则不受影响）：{}", e)),
                 }
             }
-            // 先记下意愿：配置生成的 tun.enable 以此为准。内核没跑时由 ensure_core 按此配置直接拉起。
+            // 开 TUN 先确认特权助手可用，再记意愿：助手未装时先弹一次管理员密码安装，
+            // 取消/失败直接报错，state.tun 保持 false、普通内核不重载，绝不让普通内核
+            // 拿 tun.enable=true 的配置误开虚拟网卡（真机 operation not permitted）。
+            // 助手装好后以后零密码，root 内核常驻，开/关只热重载。
+            if on && cfg!(target_os = "macos") {
+                let elevated = { let sh = lock_bg(&shared); sh.runtime.run.tun_hot_reload_only(sh.runtime.core_pid) };
+                if !elevated {
+                    let bin = core_bin(&shared.lock_ui().app.clone());
+                    if !ensure_tun_helper(shared, &bin)? {
+                        return Err("TUN 特权助手不可用，未开启虚拟网卡（当前内核与系统代理未受影响）".into());
+                    }
+                }
+            }
+            // 记下意愿：配置生成的 tun.enable 以此为准。内核没跑时由 ensure_core 按此配置直接拉起。
             { let mut sh = lock_bg(&shared);
               if let Some(o) = sh.state.as_object_mut() { o.insert("tun".into(), json!(on)); }
               sh.runtime.run.tun = on;
@@ -296,14 +336,6 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                 if on {
                     let was_running = core_running(shared);
                     let elevated = { let sh = lock_bg(&shared); sh.runtime.run.tun_hot_reload_only(sh.runtime.core_pid) };
-                    // 先用旧内核保底：要换 root 内核时先确认管理员授权/助手可用，失败了旧内核仍在跑
-                    // （旧写法先 stop_core 再授权，用户取消授权后提示“内核保持运行”与事实不符且期间断代理）
-                    if on && cfg!(target_os = "macos") && !elevated {
-                        let bin = core_bin(&shared.lock_ui().app.clone());
-                        if !ensure_tun_helper(shared, &bin)? {
-                            return Err("TUN 特权助手不可用，未开启虚拟网卡（当前内核与系统代理未受影响）".into());
-                        }
-                    }
                     if was_running && !elevated { stop_core(shared); }
                     if !core_running(shared) {
                         // 打开软件就常驻：这里只是没跑时按新配置拉起。start_core_inner 内含 TUN 接管验证，
@@ -327,7 +359,7 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                 reload_config_tx(shared)?;
                 // 必须确认 mihomo 真把 utun 与分流路由撤掉，不能热重载完就假报成功
                 let mut removed = false;
-                for _ in 0..20 {
+                for _ in 0..30 {
                     let (_, ifc) = run_cmd("/sbin/ifconfig", &[]);
                     let (_, ns) = run_cmd("/usr/sbin/netstat", &["-rn", "-f", "inet"]);
                     let (_, rt) = run_cmd("/sbin/route", &["-n", "get", "8.8.8.8"]);
@@ -336,7 +368,7 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                     let v4_still = tun_takeover_iface(&ifc, &ns, &rt).is_some();
                     let v6_still = own_tun_iface(&ifc).map(|iface| tun_ipv6_routes_on_iface(&ns6, &rt6, &iface)).unwrap_or(false);
                     if !v4_still && !v6_still { removed = true; break; }
-                    std::thread::sleep(Duration::from_millis(150));
+                    std::thread::sleep(Duration::from_millis(100));
                 }
                 if !removed {
                     return Err("TUN 已热重载关闭但虚拟网卡/分流路由 3 秒内未撤掉（详情看 core.log）".into());
@@ -983,7 +1015,7 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
         other => Err(format!("未知接口：{}", other)),
     }
     })();
-    if result.is_err() {
+    if result.is_err() && !is_switch_channel(channel) {
         let changed = shared.lock().map(|sh| sh.state != previous_state).unwrap_or(false);
         if changed {
             match restore_state(shared, &previous_state) {

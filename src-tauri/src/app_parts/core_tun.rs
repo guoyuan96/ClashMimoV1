@@ -307,12 +307,23 @@ fn ensure_tun_helper(shared: &SharedState, kernel_src: &Path) -> Result<bool, St
     let shell_cmd = format!(
         "set -e; /bin/mkdir -p /Library/PrivilegedHelperTools; /usr/sbin/chown root:wheel /Library/PrivilegedHelperTools; /bin/chmod 755 /Library/PrivilegedHelperTools; kt={hk}.tmp.$$; ht={h}.tmp.$$; st=/etc/sudoers.d/vueclashmimo-gptv1.tmp.$$; /bin/rm -f \"$kt\" \"$ht\" \"$st\"; trap '/bin/rm -f \"$kt\" \"$ht\" \"$st\"' EXIT; /bin/cp {k} \"$kt\"; got=$(/usr/bin/shasum -a 256 \"$kt\" | /usr/bin/awk '{{print $1}}'); [ \"$got\" = {hash} ] || {{ echo 'mihomo source changed during privileged install' >&2; exit 5; }}; /usr/sbin/chown root:wheel \"$kt\"; /bin/chmod 755 \"$kt\"; /bin/mv -f \"$kt\" {hk}; /usr/bin/printf '%s' {script} > \"$ht\"; /usr/sbin/chown root:wheel \"$ht\"; /bin/chmod 755 \"$ht\"; /bin/sh -n \"$ht\"; /bin/mv -f \"$ht\" {h}; /usr/bin/printf '%s\\n%s\\n' 'Defaults!{h} env_reset, !setenv, secure_path=\"/usr/bin:/bin:/usr/sbin:/sbin\"' '{user} ALL=(root) NOPASSWD: {h} start, {h} stop, {h} status' > \"$st\"; /usr/sbin/chown root:wheel \"$st\"; /bin/chmod 440 \"$st\"; /usr/sbin/visudo -cf \"$st\"; /bin/mv -f \"$st\" /etc/sudoers.d/vueclashmimo-gptv1; /usr/sbin/visudo -cf /etc/sudoers.d/vueclashmimo-gptv1",
         hk = TUN_HELPER_KERNEL, h = TUN_HELPER_PATH, k = kernel_path, hash = q(&expected_hash), script = script_content, user = user);
-    let osa = format!("do shell script {} with administrator privileges", serde_json::to_string(&shell_cmd).unwrap());
+    let osa = format!("do shell script {} with administrator privileges with prompt {}",
+        serde_json::to_string(&shell_cmd).unwrap(),
+        serde_json::to_string("ClashMimoV1 首次开启 TUN 需安装特权助手，请输入管理员密码（只输一次）").unwrap());
     // osascript 会弹管理员授权框等用户输入，不能套 10 秒命令超时（P0-006 明确区分交互命令）
+    push_log(shared, "TUN 特权助手未安装，正在请求管理员授权（系统密码框）");
     let (ok, out) = crate::system_command::run_cmd_interactive("osascript", &["-e", &osa]);
     if !ok {
-        push_log(shared, &format!("level=error TUN 特权助手安装/升级失败：{}", out.trim()));
-        return Err("首次开启 TUN 需输一次管理员密码安装特权助手（同 Clash Verge），授权被取消或安装失败，未开启虚拟网卡；安装成功后以后不再输密码".into());
+        // 区分授权取消与安装脚本失败：取消是 osascript -128，脚本失败带具体 stderr。
+        // 旧写法只取 stdout，error.log 原因恒为空（真机 2026-12-27 19:41）。
+        let cancelled = out.contains("(-128)") || out.contains("User canceled") || out.contains("用户已取消");
+        push_log(shared, &format!("level=error TUN 特权助手{}：{}",
+            if cancelled { "管理员授权被取消" } else { "安装/升级失败" }, out.trim()));
+        return Err(if cancelled {
+            "管理员授权被取消，未安装 TUN 特权助手，未开启虚拟网卡；再开 TUN 输一次密码即可，安装成功后以后不再输".into()
+        } else {
+            format!("TUN 特权助手安装失败（{}），未开启虚拟网卡；详情记入 error.log", out.trim())
+        });
     }
     match tun_helper_status() {
         Some((5, installed)) if installed.eq_ignore_ascii_case(&expected_hash) => {
@@ -679,7 +690,23 @@ fn stop_core(shared: &SharedState) -> String {
             if exited { sh.runtime.core_pid = 0; sh.runtime.core_started_at = 0; sh.runtime.run.finish_stop(); "内核已停止".into() }
             else { sh.runtime.core = Some(child); sh.runtime.run.abort_stop(); "内核停止失败：进程尚未确认退出".into() }
         }
-        None => { shared.lock_runtime().run.finish_stop(); String::new() }
+        None => {
+            // 子进程句柄为空不等于内核不在：认领的残留内核、root 内核 elevated 标记丢失、
+            // 旧实例拉起的内核都没有 Child 句柄。旧写法直接 finish_stop 返回，退出后内核残留。
+            // 先请特权助手 stop（root 内核免密停，普通内核时助手无 pidfile 也无害），
+            // 再按 core_pid 核对命令行确属本应用内核才 kill，最后等端口释放确认。
+            let _ = run_tun_helper(&["stop"]);
+            if pid > 0 {
+                let (_, cmd) = run_cmd("/bin/ps", &["-p", &pid.to_string(), "-o", "command="]);
+                if is_own_core_cmdline(&cmd) {
+                    let _ = run_cmd("/bin/kill", &[&pid.to_string()]);
+                }
+            }
+            let stopped = wait_ports_free(shared, 5);
+            let mut sh = lock_bg(&shared);
+            if stopped { sh.runtime.core_pid = 0; sh.runtime.core_started_at = 0; sh.runtime.run.finish_stop(); "内核已停止".into() }
+            else { sh.runtime.run.abort_stop(); push_log(shared, "level=error 退出停内核未确认：端口仍被占用，内核可能残留"); "内核停止未确认：它可能仍在运行（详情看 error.log）".into() }
+        }
     }
 }
 fn reload_core(shared: &SharedState) -> Result<(), String> {
@@ -926,9 +953,17 @@ fn start_all(shared: &SharedState, force: bool) -> Result<String, String> {
         tx.step("确认内核运行并预热控制器", true, &a);
         // 接管前先验当前节点真通（走 mixed 端口按当前模式查出口 IP）：不通就换活节点；
         // 无活节点直接失败，系统代理还没写，原设置原样保留，绝不接管后全机没网（2026-12-22）。
-        verify_current_node_or_switch(shared)?;
+        // 点一次立即生效：先写系统代理并回读确认，真流量验证异步做（旧写法同步等三站
+        // 出口 IP、最长 8 秒×多轮，开关像没反应还要再点）。对方占用已在上面拒绝，
+        // 不会从 Clash Verge 手里抢；节点不通时异步验证会自动换活节点并记日志。
         let b = set_system_proxy(shared, true)?;
-        tx.step("接管前验证节点真流量并写入系统代理（已回读确认）", true, &b);
+        tx.step("写入系统代理（已回读确认，真流量验证异步进行）", true, &b);
+        let shared2 = shared.clone();
+        let _ = spawn_named("proxy-verify-after-open", move || {
+            if let Err(e) = verify_current_node_or_switch(&shared2) {
+                push_log(&shared2, &format!("level=error 系统代理已开启但真流量验证失败：{}（开关保持开启，可手动换节点或关闭）", e));
+            }
+        });
         let c = set_terminal_env(shared, true);
         tx.step("写入终端代理注入", true, &c);
         Ok(format!("{}；{}；{}", a, b, c))
@@ -1170,7 +1205,7 @@ fn watchdog_loop(shared: SharedState) {
             last_traffic = now;
             { let mut sh = lock_bg(&shared); load_traffic(&mut sh); finalize_traffic(&mut sh); save_traffic(&mut sh, false); }
         }
-        if shared.lock_runtime().proxy_busy { continue; } // 正在切换端口/写系统代理/TUN，别把半途状态当成外部接管
+        if shared.lock_runtime().proxy_busy > 0 { continue; } // 正在切换端口/写系统代理/TUN，别把半途状态当成外部接管
         let states = active_proxy_state_fresh();
         let active_known = states.as_array().map(|a| a.iter().any(|s| s.get("active").and_then(|v| v.as_bool()) == Some(true))).unwrap_or(false);
         let owner = proxy_owner(&states, port);
