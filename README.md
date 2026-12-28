@@ -1,4 +1,4 @@
-# ClashMimoV1 当前状态（2026-12-29 审计修复后，以此为准）
+# ClashMimoV1 当前状态（2026-12-29 v1.0.0 打包发布，以此为准）
 
 - 工程：`~/Desktop/ClashMimoV1`（Tauri 2 + Rust + Vue 3，仅 Apple Silicon）；运行 App `~/Desktop/ClashMimoV1.app`（未签名，首次右键「打开」）；数据目录 `~/Library/Application Support/VueClashMimoV1/`。
 - 身份/端口：产品名 `ClashMimoV1`，identifier `com.guoyuan.vueclashmimo.gptv1`；mixed 47617 / control 19092 / DNS 1055 / 查 IP 47618–47637 / 热更新 47638 / 单实例 47639；fake-ip 198.20.0.1/16。
@@ -12,8 +12,14 @@
   5. `ipc_dispatch.rs`：`tun` 分支 `tx_begin` 移到助手确认之后，授权取消不再残留 aborted 事务；`mode`（global→PROXY）与 `select-proxy`（PROXY→订阅分组）不再静默忽略内核 API 失败，失败按事务回滚。
   6. `traffic.rs`：去掉流量采样/快照的 `unwrap()`，`traffic` 缺失时安全返回默认值。
 - 日志核对（2026-12-29）：数据目录 `logs/error.log` 最后一条是 2026-12-27 12:41，之后无新错误；里面的 FORBIDDEN 来自已删除的旧热更新界面、TUN 助手空原因来自旧版 stderr 未捕获（代码已修），均为历史记录。`logs/core.log` 2026-12-29 00:26:25–00:26:40 出现 mihomo `dns resolve failed ... connect: network is unreachable`，同时段 Wi-Fi 短暂断网（00:33 已恢复、curl baidu=200），不是配置错误；内核常驻（pid 1343）与 19092 控制口正常。
-- 验证（本轮）：Rust `cargo test --offline` 72 passed / 0 failed / 1 ignored（真机 ignored 用例未跑）；Node `node --test tests/*.test.mjs` 93 pass / 0 fail / 0 skip。本轮**未重新打包 .app、未做真机 GUI 点击/长测**。
-- 仍未做/未验证：重新打包 .app 后真机 GUI 验证（点 X / Dock 退出 / TUN 开关 / 系统代理开关）；关闭 Clash Verge 后本软件成功接管；TUN 实际接管（本轮只读核对到 v5 助手/内核/sudoers 已装、root 内核在跑、`tun.enable=false`）；24/48/72h 长测；签名公证（按未签名发布）。
+- 2026-12-29 01:09 v1.0.0 发布打包：
+  - 最终全量检查：Node 93 pass / 0 fail / 0 skip；Rust 72 passed / 0 failed / 1 ignored（真机 ignored 用例未跑）；`tauri build --target aarch64-apple-darwin --bundles app dmg` 编译 `.app` 成功（arm64、`1.0.0`、`com.guoyuan.vueclashmimo.gptv1`、最低 macOS 11.0）。
+  - Tauri 自带 `bundle_dmg.sh` 在本机新版 macOS 因 `hdiutil attach` 输出解析触发 grep 正则错误而失败（`grep: bad regex '/dev/disk4s'`）；已卸载残留镜像并改用 `hdiutil create -srcfolder` 手工生成 DMG（含 `Applications` 软链），`hdiutil verify` 通过。
+  - 发布包对 `.app` 做整包 ad-hoc 签名（`codesign --force --deep --sign -`，`codesign --verify --deep --strict` 通过）；仍**未**使用 Apple 开发者签名、未公证，首次打开按 `RELEASE_NOTES.md` 右键「打开」。
+  - 产物：`~/Desktop/ClashMimoV1.app`（新构建）；`src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/ClashMimoV1_1.0.0_aarch64.dmg`（34M，SHA-256 `e875200c00c8c12f7ed60ff2f83791bba801d6c46f60f79ccca77f82fb8a412a`）；仓库根 `ClashMimoV1.app.zip`（29M，SHA-256 `8b5fedc86a58d339dac17de7362220eb704dfb9f8c2c9a4e78939a84d9d06d7e`）。
+  - 发布：GitHub `guoyuan96/ClashMimoV1` tag `v1.0.0` + Release（附 DMG 与 `.app.zip`）。
+- 验证（2026-12-29 最终）：Rust `cargo test --offline` 72 passed / 0 failed / 1 ignored；Node `node --test tests/*.test.mjs` 93 pass / 0 fail / 0 skip。打包后**未做真机 GUI 点击/长测**。
+- 仍未做/未验证：真机 GUI 验证（点 X 隐藏 / Dock 退出清理 / TUN 开关 / 系统代理开关）；关闭 Clash Verge 后本软件成功接管；TUN 实际接管（只读核对到 v5 助手/内核/sudoers 已装，`tun.enable=false`）；24/48/72h 长测；Apple 开发者签名与公证（按未签名发布，仅整包 ad-hoc 签名）。
 - 下方为历史记录，与本节冲突处以本节为准（如旧条目里的「点 X 与 Dock 退出都完全退出」「未打包」「TUN 助手尚未安装」「TUN 助手升级未完成」等均已被取代）。
 
 ---

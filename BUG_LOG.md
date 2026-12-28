@@ -1,3 +1,15 @@
+## 2026-12-29 v1.0.0 最终全量检查 + 打包发布
+
+标签：#发布 #v1.0.0 #打包 #DMG #全量检查 #未签名
+
+- 最终全量检查：Node `node --test tests/*.test.mjs` 93 pass / 0 fail / 0 skip；Rust `cargo test --offline` 72 passed / 0 failed / 1 ignored；工作区修改前干净（HEAD `2fc9c29`）；桌面无残留 `ClashMimoV1`/内核进程（仅 Clash Verge 的 `verge-mihomo` 运行），不会与构建冲突。
+- 构建：`CARGO_NET_OFFLINE=true npm run tauri -- build --target aarch64-apple-darwin --bundles app dmg` 编译 release 成功（beforeBuildCommand 先 `vite build` 并重新签名 `renderer-dist` 9 文件），`.app` 产物 `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/ClashMimoV1.app`。校验：`file`/`lipo` 为 arm64，`Info.plist` identifier `com.guoyuan.vueclashmimo.gptv1`、版本 `1.0.0`、最低 macOS 11.0，Resources 含 core（`mihomo-darwin-arm64` + geo）、`LICENSE`、`licenses/`、`RELEASE_NOTES.md`。
+- DMG 失败与处理：Tauri 自带 `bundle_dmg.sh` 在本机新版 macOS 上因 `hdiutil attach` 输出里的 `/dev/disk4s1` 被脚本当正则传给 grep，报 `grep: bad regex '/dev/disk4s': brackets ([ ]) not balanced` 并留下挂载的 `rw.18601.*.dmg`；已 `hdiutil detach /dev/disk4` 并清理临时 rw dmg，改用 `hdiutil create -volname ClashMimoV1 -srcfolder <stage> -ov -format UDZO` 手工生成 DMG（staging 内 `.app` + `Applications -> /Applications` 软链），`hdiutil verify` 通过，`hdiutil attach -readonly` 复核内容与签名后卸载。
+- 签名：对 `.app` 执行 `codesign --force --deep --sign -` 整包 ad-hoc 签名，`codesign --verify --deep --strict` 通过（非 Apple 开发者签名、未公证；首次打开按 `RELEASE_NOTES.md` 右键「打开」/ 去隔离）。
+- 产物与 SHA-256：桌面 `~/Desktop/ClashMimoV1.app`；DMG `ClashMimoV1_1.0.0_aarch64.dmg`（34M）`e875200c00c8c12f7ed60ff2f83791bba801d6c46f60f79ccca77f82fb8a412a`；仓库根更新 `ClashMimoV1.app.zip`（29M）`8b5fedc86a58d339dac17de7362220eb704dfb9f8c2c9a4e78939a84d9d06d7e`。
+- 发布：更新 README 顶部「当前状态」与 BUG_LOG，提交并推送 `main`，打 annotated tag `v1.0.0`，`gh release create v1.0.0` 附 DMG + `.app.zip`（Release 说明附 SHA-256）。
+- 未做：真机 GUI 点击（点 X 隐藏 / Dock 退出 / TUN 开关 / 系统代理开关）、关闭 Clash Verge 后接管、TUN 实际接管、24/48/72h 长测、Apple 开发者签名与公证。
+
 ## 2026-12-29 桌面 ClashMimoV1 工程审计 + 日志/文档/debug 核对 + bug 修复
 
 标签：#日志并发 #sudoers校验 #state迁移 #事务 #TUN #内核重启日志 #流量账本 #只读审计 #debug
@@ -565,6 +577,7 @@
 - 构建缓存清理：测试/构建完成后按用户要求删除 `src-tauri/target`、`node_modules`、`dist`、`renderer-dist`、`src-tauri/gen` 等编译/缓存产物，仅保留源码（部署的 `~/Desktop/VueClashMimoV2.app` 与数据目录热更新文件不受影响）。
 
 ## 更新日志
+- 2026-12-29 01:12 v1.0.0 最终全量检查通过（Node 93/0，Rust 72/0/1 ignored）并打包发布：arm64 `.app` 构建 + 整包 ad-hoc 签名、`hdiutil` 手工生成并校验 DMG（Tauri `bundle_dmg.sh` 因新版 macOS grep 正则报错）、桌面放置新 App、更新 `.app.zip`、提交打 tag `v1.0.0` 并创建 GitHub Release（附 DMG 与 zip）；README 当前状态与 BUG_LOG 同步。
 - 2026-12-29 00:45 桌面 ClashMimoV1 审计修复批：error/core/panic 日志加 `LOG_WRITE_LOCK` 整行单次 write 修复交错乱码；`sudoers_rule_ok` 识别 v5 `Defaults!` 行 + sudoers 不可读不再误报 upgradeRequired；`migrate_state` 不覆盖用户 global/direct；系统代理异步验证文案修正 + 手动节点不被自动切换；轮询不再误报「内核已自动重启」；TUN 取消授权不残留 aborted 事务；mode/select-proxy 不再忽略内核 API 失败；traffic 去 unwrap；Rust 72/72+1 ignored、Node 93/93；README/09 文档口径清理。未重新打包、未真机。
 - 2026-12-27 真机验收（01:30–01:37）：docs 13 个 md 移至 `~/Desktop/AppProject/workbuddy/VueClashMimoGPT/`（docs 原位留符号链接）；最新源码重建 `.app` 真机启动（自动起内核 45617）/退出清理通过；真机 `toggle(true)`/`tun(true)` 均被其他代理软件占用互斥保护拒绝并记录文案，Wi-Fi 系统代理 7897（Clash Verge）前后一致未抢；`link-diag` 实测出口 198.2.204.34 等成功、`global-script-status`/脱敏诊断包导出（0600）通过；发现并修复 `helper_integrity_report` 字段反转 bug 与单测写真实日志 bug；cargo 51/51（+1 ignored 真机用例通过）、node 61 项 60 过 1 skip。
 - 2026-12-27 收尾批（源码+本地单测，按用户要求不做真机/长测）：app.rs 物理拆分为 src/app_parts/ 13 个领域片段（include! 同模块零行为变动，展开等于原文）；P0-001 收窄 `state`/`proxies`/`rules-info` 的 Shared 锁持有时长（锁内只取快照，脱敏/配置构造/静态节点表移到锁外）；P1-002 真实 Vue 渲染故障注入测试在 `npm ci` 后通过（devDependencies 补 `@vue/compiler-sfc`）；cargo 47/47、node 无依赖 60+1skip / npm ci 61/61。
