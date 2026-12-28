@@ -774,9 +774,55 @@ mod tests {
         assert!(sudoers_rule_ok(&format!("root ALL=(ALL) NOPASSWD: {} start, {} stop, {} status\n", helper, helper, helper), helper));
         assert!(!sudoers_rule_ok(&format!("root ALL=(ALL) NOPASSWD: {} *\n", helper), helper));
         assert!(!sudoers_rule_ok(&format!("root ALL=(ALL) NOPASSWD: {} start, /bin/sh\n", helper), helper));
+        // v5 安装脚本实际写入两行：Defaults!<helper> 环境收紧 + 用户名 NOPASSWD 三条命令；
+        // 旧写法遇到 Defaults 行（无 NOPASSWD:）直接 return false，真机合法 v5 安装也被判最小权限不通过
+        let v5 = format!("Defaults!{} env_reset, !setenv, secure_path=\"/usr/bin:/bin:/usr/sbin:/sbin\"\nwheel ALL=(root) NOPASSWD: {} start, {} stop, {} status\n", helper, helper, helper, helper);
+        assert!(sudoers_rule_ok(&v5, helper), "v5 两行 sudoers 必须判合法");
+        assert!(!sudoers_rule_ok(&format!("Defaults!ALL env_reset\nwheel ALL=(root) NOPASSWD: {} start, {} stop, {} status\n", helper, helper, helper), helper), "Defaults!ALL 不是最小权限");
+        assert!(!sudoers_rule_ok(&format!("Defaults!{} env_reset, !authenticate\nwheel ALL=(root) NOPASSWD: {} start, {} stop, {} status\n", helper, helper, helper, helper), helper), "未白名单的 Defaults 选项必须拒绝");
+        assert!(!sudoers_rule_ok("", helper), "空内容仍不通过");
         let cap = global_script_capability();
         assert_eq!(cap.get("supported").and_then(|v| v.as_bool()), Some(false));
         assert_eq!(cap.get("applied").and_then(|v| v.as_bool()), Some(false));
+    }
+
+    #[test]
+    fn migrate_state_keeps_explicit_mode_and_sets_rule_default_flag() {
+        let mut global = json!({"mode": "global"});
+        migrate_state(&mut global);
+        assert_eq!(global["mode"], "global", "旧状态已明确选择 global，升级首启不得强改 rule");
+        assert_eq!(global["ruleDefaultApplied"], true);
+        let mut direct = json!({"mode": "direct"});
+        migrate_state(&mut direct);
+        assert_eq!(direct["mode"], "direct");
+        let mut bogus = json!({"mode": "bogus"});
+        migrate_state(&mut bogus);
+        assert_eq!(bogus["mode"], "rule");
+        let mut missing = json!({});
+        migrate_state(&mut missing);
+        assert_eq!(missing["mode"], "rule");
+        assert_eq!(missing["ruleDefaultApplied"], true);
+    }
+
+    #[test]
+    fn append_log_line_writes_whole_lines_under_concurrency() {
+        // 并发写同一条日志文件：每条日志必须完整独立成行（旧写法 writeln! 拆多次 write 会交错拼行）
+        let dir = std::env::temp_dir().join(format!("vcm-log-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("error.log");
+        let mut handles = Vec::new();
+        for t in 0..8u32 {
+            let p = path.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..40u32 { append_log_line(&p, &format!("thread-{} line-{} 中文内容", t, i)); }
+            }));
+        }
+        for h in handles { h.join().unwrap(); }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 320, "320 条日志必须正好 320 行，不能拼接或截断");
+        assert!(lines.iter().all(|l| l.starts_with("thread-") && l.ends_with(" 中文内容")), "存在交错损坏行：{:?}", lines.iter().find(|l| !l.starts_with("thread-") || !l.ends_with(" 中文内容")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 真机验收（默认 #[ignore]，需在有 macOS 桌面/真实网络服务的机器上运行）：

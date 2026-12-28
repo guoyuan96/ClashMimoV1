@@ -193,11 +193,27 @@ fn file_security_report(path: &Path) -> Value {
     }
 }
 
-/// 校验 sudoers 规则是否是最小权限：每条有效行只允许 NOPASSWD 后恰好 3 个精确命令（helper start/stop/status），
-/// 不许通配符、通配路径或附加命令。
+/// 校验 sudoers 规则是否是最小权限：
+/// - `Defaults!<helper> ...` 行只允许本助手作用域内的 env_reset、!setenv、secure_path（v5 安装脚本写入的环境收紧行）；
+/// - 其他有效行只允许 NOPASSWD 后恰好 3 个精确命令（helper start/stop/status），不许通配符、通配路径或附加命令。
 fn sudoers_rule_ok(content: &str, helper_path: &str) -> bool {
     let mut found = false;
+    let helper_scope = format!("!{}", helper_path);
     for line in content.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if let Some(rest) = line.strip_prefix("Defaults") {
+            // 只认绑定到本助手的 Defaults!<helper>；全局 Defaults / Defaults!ALL 等一律判不安全
+            let Some(scoped) = rest.strip_prefix(&helper_scope) else { return false; };
+            // 防止 Defaults!<helper>xxx 之类前缀匹配
+            if !scoped.is_empty() && !scoped.starts_with(char::is_whitespace) { return false; }
+            let opts: Vec<&str> = scoped.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            if opts.is_empty() { return false; }
+            for opt in opts {
+                let path_ok = opt.strip_prefix("secure_path=")
+                    .map(|p| p.trim_matches('"') == "/usr/bin:/bin:/usr/sbin:/sbin").unwrap_or(false);
+                if opt != "env_reset" && opt != "!setenv" && !path_ok { return false; }
+            }
+            continue;
+        }
         let Some((_, cmds)) = line.split_once("NOPASSWD:") else { return false; };
         let parts: Vec<&str> = cmds.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
         let expect = [format!("{} start", helper_path), format!("{} stop", helper_path), format!("{} status", helper_path)];
@@ -245,27 +261,40 @@ fn helper_integrity_report(shared: &SharedState) -> Value {
     let installed_hash = status.as_ref().map(|(_, h)| h.clone()).unwrap_or_default();
     let helper_file = file_security_report(Path::new(TUN_HELPER_PATH));
     let kernel_file = file_security_report(Path::new(TUN_HELPER_KERNEL));
-    let sudoers_file = file_security_report(Path::new("/etc/sudoers.d/vueclashmimo-gptv1"));
-    let sudoers_text = std::fs::read_to_string("/etc/sudoers.d/vueclashmimo-gptv1").unwrap_or_default();
-    let sudoers_ok = sudoers_rule_ok(&sudoers_text, TUN_HELPER_PATH);
+    let sudoers_path = "/etc/sudoers.d/vueclashmimo-gptv1";
+    let sudoers_file = file_security_report(Path::new(sudoers_path));
+    // /etc/sudoers.d 文件权限是 0440 root:wheel，普通管理员不在 wheel 组时读不了（2026-12-29 真机实证:
+    // cat 报 Permission denied）。旧写法 unwrap_or_default 把读失败当空内容 → sudoers_rule_ok=false →
+    // 真机合法 v5 安装也永远报 upgradeRequired。读得到就严格校验内容；读不到则以 `sudo -n helper status`
+    // 免密可用（version 可读出）作为 sudoers 已放行该助手的可用性依据，并在报告中明确标注未直读校验。
+    let (sudoers_readable, sudoers_ok) = match std::fs::read_to_string(sudoers_path) {
+        Ok(text) => (true, sudoers_rule_ok(&text, TUN_HELPER_PATH)),
+        Err(_) => (false, version == Some(5)),
+    };
     let kernel_hash_match = app_hash_ok && !installed_hash.is_empty() && installed_hash.eq_ignore_ascii_case(&app_hash);
     let (installed, helper_clean, kernel_clean, helper_secure, kernel_secure, reasons) =
         helper_integrity_flags(&helper_file, &kernel_file, version, kernel_hash_match, sudoers_ok);
     let _ = (helper_clean, kernel_clean);
     let upgrade_required = installed && !reasons.is_empty();
-    let summary = if !installed {
+    let mut summary = if !installed {
         "未安装 TUN 特权助手（开启 TUN 时首次安装，会校验 v5 与内核 SHA-256）".to_string()
     } else if upgrade_required {
         format!("TUN 特权助手需要校验/升级：{}", reasons.join("；"))
+    } else if !sudoers_readable {
+        format!("TUN 特权助手 v5 正常：sudo 免密 status 可用（sudoers 文件 0440 root:wheel 当前用户不可读，未直读校验内容），root 内核副本 SHA-256 与应用内核一致（{}…）", &app_hash[..12.min(app_hash.len())])
     } else {
         format!("TUN 特权助手 v5 正常：sudoers 最小权限，root 内核副本 SHA-256 与应用内核一致（{}…）", &app_hash[..12.min(app_hash.len())])
     };
+    if installed && !upgrade_required && !sudoers_readable && !summary.contains("未直读校验") {
+        summary.push_str("（sudoers 文件当前用户不可读，未直读校验内容）");
+    }
     json!({
         "installed": installed, "version": version, "upgradeRequired": upgrade_required,
         "appKernelPath": bin.to_string_lossy(), "appKernelSha256": if app_hash_ok { app_hash.clone() } else { String::new() },
         "installedKernelSha256": installed_hash, "kernelHashMatch": kernel_hash_match,
         "helperFile": helper_file, "kernelFile": kernel_file, "sudoersFile": sudoers_file,
-        "sudoersRuleOk": sudoers_ok, "helperSecure": helper_secure, "kernelSecure": kernel_secure,
+        "sudoersRuleOk": sudoers_ok, "sudoersFileReadable": sudoers_readable,
+        "helperSecure": helper_secure, "kernelSecure": kernel_secure,
         "summary": summary,
     })
 }

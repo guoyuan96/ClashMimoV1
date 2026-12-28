@@ -284,7 +284,9 @@ test('开系统代理立即生效+异步验节点真通，防开关延迟', () =
   assert.doesNotMatch(rs, /http:\/\/www\.gstatic\.com/)
   assert.match(rs, /https:\/\/www\.gstatic\.com\/generate_204/)
   assert.match(rs, /let b = set_system_proxy\(shared, true\)\?;[\s\S]*?proxy-verify-after-open[\s\S]*?verify_current_node_or_switch\(&shared2\)/)
-  assert.match(rs, /未接管系统代理，原代理设置保留/)
+  assert.match(rs, /系统代理已开启但真流量验证失败/)
+  assert.match(rs, /当前节点真流量不通且无可用节点可切换/)
+  assert.doesNotMatch(rs, /未接管系统代理，原代理设置保留/)
   assert.match(rs, /pick_fastest_alive_excluding\(&shared2, &cur\)/)
 })
 

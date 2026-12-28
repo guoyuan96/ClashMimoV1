@@ -1,4 +1,24 @@
-## 2026-12-27 点 X 与退出区分修复（未打包、未真机验证）
+# ClashMimoV1 当前状态（2026-12-29 审计修复后，以此为准）
+
+- 工程：`~/Desktop/ClashMimoV1`（Tauri 2 + Rust + Vue 3，仅 Apple Silicon）；运行 App `~/Desktop/ClashMimoV1.app`（未签名，首次右键「打开」）；数据目录 `~/Library/Application Support/VueClashMimoV1/`。
+- 身份/端口：产品名 `ClashMimoV1`，identifier `com.guoyuan.vueclashmimo.gptv1`；mixed 47617 / control 19092 / DNS 1055 / 查 IP 47618–47637 / 热更新 47638 / 单实例 47639；fake-ip 198.20.0.1/16。
+- 架构：`src-tauri/src/app.rs` 只留 include 与测试，业务在 `src-tauri/src/app_parts/` 15 个片段；`Shared` 拆 data/runtime/stats/ui 四把领域锁（锁序 data→runtime→stats→ui）；写命令全局互斥 + requestId 幂等 + `transactions.json` 事务记录/启动恢复。
+- 已落实行为：点 X 隐藏到后台（内核常驻、代理/TUN 不动）；Dock「退出」/Cmd+Q 走 cleanup 还原网络、清终端注入、停内核后退出；系统代理/TUN/内核三者独立；看门狗只读不抢 Clash Verge；TUN 助手 v5 已安装（`/Library/PrivilegedHelperTools/com.guoyuan.vueclashmimo.gptv1.helper` + `.kernel`，sudoers `/etc/sudoers.d/vueclashmimo-gptv1` 0440，免密 start/stop/status）；热更新 Ed25519 签名 + 只读白名单；订阅 URL 落盘加密（`urlEnc`）。
+- 2026-12-29 审计修复（本轮）：
+  1. `diagnostics.rs`：`sudoers_rule_ok` 识别并严格校验 v5 的 `Defaults!<helper>` 行；`/etc/sudoers.d/vueclashmimo-gptv1` 普通用户读不到时不再误判 `upgradeRequired`（报告新增 `sudoersFileReadable`，以 `sudo -n helper status` 可用为据）。
+  2. 日志并发写：新增 `LOG_WRITE_LOCK`，core/error/panic 日志统一「锁内轮转 + 整行单次 write_all」，修复 error.log 两条日志交错拼成一行乱码（历史 02:42 实证）；bridge/state_persist/config 各处直写全部收口。
+  3. `state_persist.rs`：`migrate_state` 不再把用户已明确选择的 `global`/`direct` 重置为 `rule`。
+  4. `core_tun.rs`：系统代理开启后异步真流量验证失败文案改为「已开启但真流量验证失败：当前节点真流量不通且无可用节点可切换」（旧文案自相矛盾）；手动选节点（`selectionSource=manual`）不被自动切换覆盖；轮询不再把其他流程拉起内核误报为「内核已自动重启」。
+  5. `ipc_dispatch.rs`：`tun` 分支 `tx_begin` 移到助手确认之后，授权取消不再残留 aborted 事务；`mode`（global→PROXY）与 `select-proxy`（PROXY→订阅分组）不再静默忽略内核 API 失败，失败按事务回滚。
+  6. `traffic.rs`：去掉流量采样/快照的 `unwrap()`，`traffic` 缺失时安全返回默认值。
+- 日志核对（2026-12-29）：数据目录 `logs/error.log` 最后一条是 2026-12-27 12:41，之后无新错误；里面的 FORBIDDEN 来自已删除的旧热更新界面、TUN 助手空原因来自旧版 stderr 未捕获（代码已修），均为历史记录。`logs/core.log` 2026-12-29 00:26:25–00:26:40 出现 mihomo `dns resolve failed ... connect: network is unreachable`，同时段 Wi-Fi 短暂断网（00:33 已恢复、curl baidu=200），不是配置错误；内核常驻（pid 1343）与 19092 控制口正常。
+- 验证（本轮）：Rust `cargo test --offline` 72 passed / 0 failed / 1 ignored（真机 ignored 用例未跑）；Node `node --test tests/*.test.mjs` 93 pass / 0 fail / 0 skip。本轮**未重新打包 .app、未做真机 GUI 点击/长测**。
+- 仍未做/未验证：重新打包 .app 后真机 GUI 验证（点 X / Dock 退出 / TUN 开关 / 系统代理开关）；关闭 Clash Verge 后本软件成功接管；TUN 实际接管（本轮只读核对到 v5 助手/内核/sudoers 已装、root 内核在跑、`tun.enable=false`）；24/48/72h 长测；签名公证（按未签名发布）。
+- 下方为历史记录，与本节冲突处以本节为准（如旧条目里的「点 X 与 Dock 退出都完全退出」「未打包」「TUN 助手尚未安装」「TUN 助手升级未完成」等均已被取代）。
+
+---
+
+## 2026-12-27 点 X 与退出区分修复（未打包、未真机验证，历史）
 
 - 现象：点 X（红点）也完全退出，与 Dock「退出」无区别。用户指出 X 关闭和退出是不同的。
 - 根源：上一版把 CloseRequested 与退出合并处理（关窗即 cleanup+exit），定位错误。点 X 是 WindowEvent::CloseRequested；Dock「退出」/Cmd+Q 是 NSApp terminate，tao 未实现 applicationShouldTerminate，终止直达 applicationWillTerminate，Tauri 以 RunEvent::Exit（及 ExitRequested）送达，prevent_close 只拦单次关窗、拦不住 NSApp 终止。
@@ -10,7 +30,8 @@
 
 - 现象：用户在 Dock 图标右键「退出」，不是点 X；退出后仍后台运行、要点第二次，core.log 无「退出清理开始/结束」。
 - 根源：Dock「退出」/Cmd+Q 时 macOS 先请求关窗，旧代码在 CloseRequested 里 prevent_close+hide，等于取消这次终止，RunEvent::ExitRequested 没机会触发，cleanup 不跑、内核常驻；窗口已隐藏后第二次 Dock 退出才真正退出。拦截代码与点 X 共用同一事件处理，但触发入口是 Dock。
-- 修复：CloseRequested 绝不 prevent_close，直写日志「收到窗口关闭（点 X 或 Dock 退出关窗）」→ cleanup（还原网络、清终端注入、停内核）→ process::exit(0)；ExitRequested 同路；RunEvent::Exit 兜底补跑；cleanup 入口先直写「退出清理入口」再取锁。下方旧条目「点 X 仍隐藏到后台不变」已作废，现点 X 与 Dock 退出都完全退出。
+- 修复：CloseRequested 绝不 prevent_close，直写日志「收到窗口关闭（点 X 或 Dock 退出关窗）」→ cleanup（还原网络、清终端注入、停内核）→ process::exit(0)；ExitRequested 同路；RunEvent::Exit 兜底补跑；cleanup 入口先直写「退出清理入口」再取锁。~~下方旧条目「点 X 仍隐藏到后台不变」已作废，现点 X 与 Dock 退出都完全退出。~~
+- **2026-12-29 审计更正**：本段的「点 X 也退出」改动已被后续 2026-12-27 `xhide/closeexit` 版本回退——**现行行为是点 X 隐藏到后台（内核常驻），Dock「退出」/Cmd+Q 才 cleanup 一次完全退出**（见顶部「当前状态」与 `lifecycle.rs`、单测「点X隐藏后台不退出, Dock退出/Cmd+Q完全退出停内核」）；本段其余排查保留作历史记录。
 - 备份：lifecycle.rs/tests/unit.test.mjs/README.md/BUG_LOG.md 各 .bak-20261227-dockquit（Mac 与 VM）。
 - 验证：Node 全量 91 项 90 过 1 跳过 0 失败；Rust 编译/打包/Dock 真机退出未验，需 Mac 打包后 Dock 右键退出一次，查活动监视器无 clash-mimo-v1/mihomo、core.log 有「收到窗口关闭/ExitRequested → 退出清理入口 → 退出清理开始 → 退出清理结束」。
 
@@ -87,7 +108,7 @@
 
 # ClashMimoV1 使用说明
 
-2026-12-27：系统代理关闭慢修复，三协议 networksetup 并行读/并行关；TUN v4 助手已装后沿用已装 root 内核，不因哈希不同重复弹管理员密码。首次开启 TUN 仍需输一次密码安装 gptv1 助手（本机尚未装，只有旧 V2 助手），安装后零密码。需重新打包。
+2026-12-27：系统代理关闭慢修复，三协议 networksetup 并行读/并行关；TUN v4 助手已装后沿用已装 root 内核，不因哈希不同重复弹管理员密码。首次开启 TUN 仍需输一次密码安装 gptv1 助手（本机尚未装，只有旧 V2 助手），安装后零密码。需重新打包。（2026-12-29 更新：gptv1 助手 v5 与 root 内核已于 2026-12-27 20:41 安装，sudoers `/etc/sudoers.d/vueclashmimo-gptv1` 已写入。）
 
 2026-12-27：TUN 乐观更新后测试断言同步，tests/unit.test.mjs 由 call('tun', !tun.value) 改为 call('tun', !prev)；备份 tests/unit.test.mjs.bak-20261227-tunprev。
 
@@ -106,7 +127,7 @@
 - LICENSE：MIT（本应用代码）；mihomo 内核与 geo 数据为第三方组件，按其各自许可。
 - 内存证据：打包后运行 `bash scripts/measure-memory.sh` 测 App+内核 RSS 合计；未测前不宣称低于 100MB。
 - Shared 单锁已拆四把领域锁（data/runtime/stats/ui，锁序固定，跨域全锁、单域热路径只锁一域）；需打包后真机验证。
-- 未完成：真机 GUI 点击、关闭 Clash Verge 后成功接管、TUN 助手升级、24–72h 长测、GitHub 提交、签名公证。下方历史记录中的 V2 名称/端口/目录为旧记录，不代表当前身份。
+- 未完成（2026-12-29 更新）：真机 GUI 点击验证、关闭 Clash Verge 后成功接管、TUN 实际接管真机验收、24–72h 长测、签名公证。~~TUN 助手升级~~（已装 v5）、~~GitHub 提交~~（已提交 `1fe89f1` 等）已完成。下方历史记录中的 V2 名称/端口/目录为旧记录，不代表当前身份。
 
 打包命令（.app only）：
 
@@ -116,7 +137,7 @@ cd ~/Desktop/ClashMimoV1 && node scripts/fetch-core.mjs && npm test && cargo tes
 
 ---
 
-2026-12-27：启动页修复，src/main.js mount 成功后隐藏 #startup-fallback，自检失败/启动失败才显示；热更新已同步数据目录 renderer-dist（assets 先、index.html 后），需 Cmd+Q 重启 App 验证。is_public_ip 同步拦截本版 fake-ip 198.20.0.0/16（非公网，订阅 SSRF 拦截）；单实例握手测试标签对齐源码 ClashMimoGPTV1。fake-ip 为 198.20.0.1/16，单元测试断言已同步。state_persist.rs 括号残留已修复。probe_network.rs 端口方法与 ValidatedSubUrl 脱敏 Debug 已修复。
+2026-12-27：启动页修复，src/main.js mount 成功后隐藏 #startup-fallback，自检失败/启动失败才显示；热更新已同步数据目录 renderer-dist（assets 先、index.html 后），需 Cmd+Q 重启 App 验证。（2026-12-29 核对：数据目录当前无 `renderer-dist`，应用使用包内界面。）is_public_ip 同步拦截本版 fake-ip 198.20.0.0/16（非公网，订阅 SSRF 拦截）；单实例握手测试标签对齐源码 ClashMimoGPTV1。fake-ip 为 198.20.0.1/16，单元测试断言已同步。state_persist.rs 括号残留已修复。probe_network.rs 端口方法与 ValidatedSubUrl 脱敏 Debug 已修复。
 
 ## 2026-12-27 身份隔离（当前身份，以此为准）
 

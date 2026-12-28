@@ -301,8 +301,6 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                 }
             }
             let _busy = proxy_busy_guard(shared);
-            // P0-003/P0-004：TUN 开关事务（失败按逆序补偿并验证 utun/分流路由，中断留待启动恢复）
-            let mut tx = tx_begin(shared, "tun-toggle");
             // 关 TUN 前先把最后一波连接学完（轮询 1 秒一次，不等下一轮就关会漏掉刚访问的域名）
             if !on && cur && core_running(shared) {
                 match core_api("GET", "/connections", None) {
@@ -311,9 +309,11 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                     Err(e) => push_log(shared, &format!("level=warning 关 TUN 前最后学习失败（已学到的规则不受影响）：{}", e)),
                 }
             }
-            // 开 TUN 先确认特权助手可用，再记意愿：助手未装时先弹一次管理员密码安装，
+            // 开 TUN 先确认特权助手可用，再开事务、再记意愿：助手未装时先弹一次管理员密码安装，
             // 取消/失败直接报错，state.tun 保持 false、普通内核不重载，绝不让普通内核
             // 拿 tun.enable=true 的配置误开虚拟网卡（真机 operation not permitted）。
+            // 事务必须在助手确认之后再开：旧写法先 tx_begin 再 ensure_tun_helper，用户点取消直接 `?` 返回，
+            // TxRun::Drop 会留下一条 aborted 的 tun-toggle 记录，下次启动“恢复未完成事务”平白多一条噪声。
             // 助手装好后以后零密码，root 内核常驻，开/关只热重载。
             if on && cfg!(target_os = "macos") {
                 let elevated = { let sh = lock_bg(&shared); sh.runtime.run.tun_hot_reload_only(sh.runtime.core_pid) };
@@ -324,6 +324,8 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                     }
                 }
             }
+            // P0-003/P0-004：TUN 开关事务（失败按逆序补偿并验证 utun/分流路由，中断留待启动恢复）
+            let mut tx = tx_begin(shared, "tun-toggle");
             // 记下意愿：配置生成的 tun.enable 以此为准。内核没跑时由 ensure_core 按此配置直接拉起。
             { let mut sh = lock_bg(&shared);
               if let Some(o) = sh.state.as_object_mut() { o.insert("tun".into(), json!(on)); }
@@ -430,7 +432,15 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
               commit_state_guard(shared, sh)?; }
             tx.step("提交代理模式到状态文件", true, "");
             if core_running(shared) {
-                if mode == "global" { let _ = core_api("PUT", "/proxies/GLOBAL", Some(&json!({"name": "PROXY"}))); }
+                // 全局模式必须先把 GLOBAL 指到 PROXY；旧写法 let _ = 忽略失败，会导致“改了模式但流量没走代理”假成功
+                if mode == "global" {
+                    if let Err(e) = core_api("PUT", "/proxies/GLOBAL", Some(&json!({"name": "PROXY"}))) {
+                        tx.step("切换 GLOBAL 到 PROXY", false, &e);
+                        tx_fail_and_rollback(shared, &mut tx, &previous_state, "切换 GLOBAL 到 PROXY", &e, true);
+                        return Err(e);
+                    }
+                    tx.step("切换 GLOBAL 到 PROXY", true, "");
+                }
                 if let Err(e) = core_api("PATCH", "/configs", Some(&json!({"mode": mode}))) {
                     tx.step("切换内核代理模式", false, &e);
                     tx_fail_and_rollback(shared, &mut tx, &previous_state, "切换内核代理模式", &e, true);
@@ -489,8 +499,15 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
             }
             tx.step("提交分组选择到状态文件", true, "");
             if core_running(shared) {
-                if group != "PROXY" && subs(&lock_bg(&shared).state).iter().any(|x| x.get("name").and_then(|v| v.as_str()) == Some(group.as_str())) {
-                    let _ = core_api("PUT", "/proxies/PROXY", Some(&json!({"name": group})));
+                let to_sub_group = group != "PROXY" && subs(&lock_bg(&shared).state).iter().any(|x| x.get("name").and_then(|v| v.as_str()) == Some(group.as_str()));
+                if to_sub_group {
+                    // 选订阅分组时 PROXY 必须同步指过去；忽略失败会让后面切 group 成功但流量仍走旧分组
+                    if let Err(e) = core_api("PUT", "/proxies/PROXY", Some(&json!({"name": group}))) {
+                        tx.step("切换 PROXY 到订阅分组", false, &e);
+                        tx_fail_and_rollback(shared, &mut tx, &previous_state, "切换 PROXY 到订阅分组", &e, true);
+                        return Err(e);
+                    }
+                    tx.step("切换 PROXY 到订阅分组", true, "");
                 }
                 if let Err(e) = core_api("PUT", &format!("/proxies/{}", url_encode(&group)), Some(&json!({"name": name}))) {
                     tx.step("切换内核策略组节点", false, &e);

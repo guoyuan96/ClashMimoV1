@@ -103,10 +103,10 @@ fn finalize_traffic(sh: &mut SharedGuard<'_>) {
 fn record_traffic_sample(sh: &mut SharedGuard<'_>, down_total: u64) {
     load_traffic(sh);
     let now = local_now();
-    let (prev_total, prev_at) = {
-        let t = sh.stats.traffic.as_ref().unwrap();
-        (t.get("lastDownTotal").and_then(|v| v.as_u64()),
-         t.get("lastSampleAt").and_then(|v| v.as_str()).and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|d| d.with_timezone(&chrono::Local)))
+    let (prev_total, prev_at) = match sh.stats.traffic.as_ref() {
+        Some(t) => (t.get("lastDownTotal").and_then(|v| v.as_u64()),
+            t.get("lastSampleAt").and_then(|v| v.as_str()).and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|d| d.with_timezone(&chrono::Local))),
+        None => return,
     };
     let delta = match prev_total {
         Some(p) if down_total >= p => down_total - p,
@@ -115,7 +115,7 @@ fn record_traffic_sample(sh: &mut SharedGuard<'_>, down_total: u64) {
     };
     let mut at = prev_at.filter(|p| *p <= now).unwrap_or(now);
     {
-        let t = sh.stats.traffic.as_ref().unwrap();
+        let Some(t) = sh.stats.traffic.as_ref() else { return; };
         let logged = t.get("loggedHours").and_then(|v| v.get(hour_key(&at))).and_then(|v| v.as_bool()) == Some(true)
             || t.get("summarizedDays").and_then(|v| v.get(date_key(&at))).and_then(|v| v.as_bool()) == Some(true);
         if logged { at = now; }
@@ -140,12 +140,16 @@ fn traffic_snapshot(sh: &mut SharedGuard<'_>) -> Value {
     let now = local_now();
     let today = date_key(&now);
     let yesterday = date_key(&(now - chrono::Duration::days(1)));
-    let t = sh.stats.traffic.as_ref().unwrap();
+    let log_size = std::fs::metadata(traffic_log_file()).map(|m| m.len()).unwrap_or(0);
+    let Some(t) = sh.stats.traffic.as_ref() else {
+        return json!({"today": today, "todayDown": 0, "yesterday": yesterday, "yesterdayDown": 0, "hourDown": 0,
+            "startedAt": Value::Null, "logFile": traffic_log_file().to_string_lossy(), "logSize": log_size});
+    };
     let get = |map: &str, key: &str| t.get(map).and_then(|v| v.get(key)).and_then(|v| v.as_u64()).unwrap_or(0);
     json!({"today": today, "todayDown": get("days", &today), "yesterday": yesterday,
       "yesterdayDown": get("days", &yesterday), "hourDown": get("hours", &hour_key(&now)),
       "startedAt": t.get("startedAt").cloned().unwrap_or(Value::Null),
       "logFile": traffic_log_file().to_string_lossy(),
-      "logSize": std::fs::metadata(traffic_log_file()).map(|m| m.len()).unwrap_or(0)})
+      "logSize": log_size})
 }
 

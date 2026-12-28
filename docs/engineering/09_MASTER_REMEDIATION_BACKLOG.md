@@ -1,4 +1,13 @@
 > 历史文档（原为符号链接，2026-12-27 实体化入仓防断链）：文中 V2 名称/端口/目录为当时记录，当前身份与端口以 README 顶部与 docs/engineering/00、02、03 为准。
+>
+> **2026-12-29 审计口径更新（覆盖下方历史状态）**：
+> - P0-001 已推进：`Shared` 已拆 data/runtime/stats/ui 四把领域锁（`lock_data/lock_runtime/lock_stats/lock_ui/lock_bg/lock_recover`，锁序 data→runtime→stats→ui），`app.rs` 业务拆为 `app_parts/` 15 个片段（下方“13 片段/仍是单一 Mutex”为历史状态）。
+> - P0-003/P0-004：`mode/select-node/select-proxy/规则类写命令` 已逐条接入 `tx.rs` 事务；2026-12-29 补齐 `mode`（GLOBAL→PROXY）与 `select-proxy`（PROXY→订阅分组）不再静默忽略内核 API 失败；`tun` 分支事务移到助手确认后，授权取消不残留 aborted 记录。
+> - P1-006：本机 TUN 助手已升级 v5 并安装 root 内核副本与 sudoers（`/etc/sudoers.d/vueclashmimo-gptv1` 0440，免密 start/stop/status），TUN 实际接管仍待真机验收。
+> - P1-007：2026-12-29 日志写入统一 `LOG_WRITE_LOCK` + 整行单次 `write_all`（修复 error.log 并发交错拼行），轮转保留 inode；`diagnostics.rs` 修正 v5 sudoers 误判与 sudoers 文件不可读时误报 upgradeRequired。
+> - P1-008：`migrate_state` 不再把用户已选 `global/direct` 重置为 `rule`。
+> - P1-001/P0-009：`traffic.rs` 去 `unwrap()`；手动节点（`selectionSource=manual`）不被自动切换覆盖；系统代理开启异步验证失败文案与行为一致。
+> - 验证：Rust 72 passed/0 failed/1 ignored；Node 93 pass/0 fail/0 skip（2026-12-29）；未重新打包 .app、未真机长测。
 
 # V1.0 主修复总清单（跨窗口唯一入口）
 

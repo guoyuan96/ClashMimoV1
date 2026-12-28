@@ -909,6 +909,12 @@ fn verify_current_node_or_switch(shared: &SharedState) -> Result<(), String> {
             }
         }
         if attempt == 3 { break; }
+        // P1-004：手动选择的节点不能被自动逻辑静默覆盖——真流量不通只提示，不自动换节点改写 state
+        let manual = lock_bg(shared).state.get("selectionSource").and_then(|v| v.as_str()) == Some("manual");
+        if manual {
+            push_log(shared, "level=warning 当前为手动选择节点，真流量不通也不自动切换；请手动测速后换节点或关闭系统代理");
+            break;
+        }
         // 换一个没试过的测速活节点（pick 内部已落盘选择）
         let exclude = tried.last().cloned().unwrap_or_default();
         match pick_fastest_alive_excluding(shared, &exclude) {
@@ -919,7 +925,7 @@ fn verify_current_node_or_switch(shared: &SharedState) -> Result<(), String> {
             None => break,
         }
     }
-    Err("当前节点真流量不通且无可用节点，未接管系统代理，原代理设置保留".into())
+    Err("当前节点真流量不通且无可用节点可切换".into())
 }
 fn start_all(shared: &SharedState, force: bool) -> Result<String, String> {
     require_subscription(shared, "打开系统代理")?;
@@ -961,6 +967,7 @@ fn start_all(shared: &SharedState, force: bool) -> Result<String, String> {
         let shared2 = shared.clone();
         let _ = spawn_named("proxy-verify-after-open", move || {
             if let Err(e) = verify_current_node_or_switch(&shared2) {
+                // 系统代理此时已写入并回读确认，异步验证失败只提示“已开启但链路不通”，不能再报旧文案「未接管系统代理」
                 push_log(&shared2, &format!("level=error 系统代理已开启但真流量验证失败：{}（开关保持开启，可手动换节点或关闭）", e));
             }
         });
@@ -1095,8 +1102,9 @@ fn polling_loop(shared: SharedState) {
         let quitting = shared.lock_runtime().quitting;
         if quitting { break; }
         // P0-007：root 内核直写 core.log 不经过 push_log，只能由轮询检查大小；error.log 也在 root 外单独设上限
-        rotate_log_copy_truncate(&core_log_file(), 5 * 1024 * 1024);
-        rotate_log_copy_truncate(&error_log_file(), 5 * 1024 * 1024);
+        // 持 LOG_WRITE_LOCK 轮转，避免与 append_log_line 的整行写入并发截断撕裂日志
+        rotate_log_safe(&core_log_file(), LOG_MAX_BYTES);
+        rotate_log_safe(&error_log_file(), LOG_MAX_BYTES);
         tail_core_log_for_dial_timeout(&shared);
         // TUN 学习防抖到期重载
         let learn_due = {
@@ -1117,10 +1125,17 @@ fn polling_loop(shared: SharedState) {
                 // 瞬时失败 2→4→8…上限 60 秒；永久失败（找不到内核/配置校验/端口被占/助手不可用）5 分钟再试一次
                 let now = now_ms();
                 if now < next_at { continue; }
-                push_log(&shared, "内核不在（常驻模式），自动拉起内核");
                 match ensure_core(&shared) {
+                    // 其他流程（启动线程/用户点打开上网）正在或已经拉起内核：start_core 等锁后看到已在运行直接返回。
+                    // 这次轮询并没有重启内核，不能谎报「内核已自动重启」（真机 2026-12-29 00:26:25.789 启动 root 内核后
+                    // 0.2s 就出现「内核已自动重启」，实际是轮询调用撞上启动线程的竞态）。
+                    Ok(m) if m == "内核已在运行" => {
+                        { let mut sh = lock_bg(&shared); sh.runtime.restart_fails = 0; sh.runtime.restart_next_at = 0; }
+                        push_log(&shared, "内核已由其他启动流程拉起，确认运行中");
+                    }
                     Ok(_) => {
                         { let mut sh = lock_bg(&shared); sh.runtime.restart_fails = 0; sh.runtime.restart_next_at = 0; }
+                        push_log(&shared, "内核不在（常驻模式），自动拉起内核");
                         push_log(&shared, "内核已自动重启");
                     }
                     Err(e) => {

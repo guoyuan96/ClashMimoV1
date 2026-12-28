@@ -147,12 +147,8 @@ fn focus_nonce(line: &str) -> Option<&str> {
 fn is_focus_request(line: &str) -> bool { focus_nonce(line).is_some() }
 fn is_focus_response(line: &str, nonce: &str) -> bool { line.trim() == format!("{} ok {}", SINGLE_TAG, nonce) }
 fn append_error_log_direct(line: &str) {
-    let f = error_log_file();
-    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
-    rotate_log_copy_truncate(&f, 5 * 1024 * 1024);
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
-        let _ = writeln!(file, "{}", line);
-    }
+    // 统一走 append_log_line：LOG_WRITE_LOCK 串行 + 轮转与整行单次 write_all，避免与其他日志写者交错拼行
+    append_log_line(&error_log_file(), line);
 }
 // 返回 Some(listener)=本实例是主实例；None=端口被无关软件占、无锁继续；已有 V2 在跑时直接退出进程
 fn single_instance_gate() -> Option<std::net::TcpListener> {

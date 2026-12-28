@@ -1,4 +1,6 @@
 > 历史文档（原为符号链接，2026-12-27 实体化入仓防断链）：文中 V2 名称/端口/目录为当时记录，当前身份与端口以 README 顶部与 docs/engineering/00、02、03 为准。
+>
+> **2026-12-29 审计更新（覆盖下方历史状态）**：ISO-009（单一 `Arc<Mutex<Shared>>`）已关闭——`Shared` 拆为 data/runtime/stats/ui 四把领域锁并定义锁序 data→runtime→stats→ui；`app.rs` 已拆 15 个 `app_parts` 片段；panic 钩子 + `lock_bg` 中毒恢复 + 后台线程监督重启已落地。ISO-001/ISO-008 的 Vue 真实渲染故障注入测试在 `node_modules` 安装后已真实执行通过（2026-12-29 Node 93/93 全过、0 skip）；ISO-005 真机 WKWebView 故障注入仍未做。本次审计另修：日志并发交错、v5 sudoers 误判、sudoers 文件不可读误报 upgradeRequired、state 迁移覆盖 mode、异步验证文案/手动节点保护、轮询误报内核重启、TUN 取消残留事务、写命令忽略内核 API 失败、traffic unwrap。Rust 72 passed/0 failed/1 ignored；未重新打包、未真机长测。
 
 # 当前故障隔离审计报告（2026-12-25）
 

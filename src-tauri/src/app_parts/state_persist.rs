@@ -22,8 +22,8 @@ fn save_state(state: &Value) -> Result<(), String> {
     crate::state_store::save_atomic(&state_file(), state)
 }
 fn log_state_persist_error(error: &str, context: &str) {
-    let _ = std::fs::OpenOptions::new().create(true).append(true).open(error_log_file())
-        .and_then(|mut f| writeln!(f, "[{}] state persistence failure [{}]: {}", now_ms(), context, error));
+    append_log_line(&error_log_file(),
+        &format!("{} [error] state persistence failure [{}]: {}", chrono::Utc::now().to_rfc3339(), context, error));
 }
 /// P0-001/P0-003：后台/自动路径（TUN 回滚、TUN 学习、自动换节点、互斥让出关 TUN、种子订阅下载）
 /// 已在锁内改好 state 后调用：先释放 Shared 锁，再在 STATE_SAVE_LOCK 内取「当前最新内存快照」写盘。
@@ -160,11 +160,12 @@ fn migrate_state(state: &mut Value) {
         _ => { o.insert("subAutoUpdateHours".into(), json!(24)); }
     }
     if !o.get("tunSettings").map(|v| v.is_object()).unwrap_or(false) { o.insert("tunSettings".into(), json!({"stack":"mixed","dnsMode":"hijack","device":"utun","autoRoute":true,"strictRoute":false,"autoDetectInterface":true,"dnsHijack":"any:53","mtu":1500})); }
+    // 旧版状态迁移：只补过一次默认标记；mode 缺失/非法才回落 rule，绝不能把用户已明确选择的
+    // global/direct 在升级首启时重置成 rule（旧写法无条件插 mode=rule，把用户选择冲掉）。
+    let mode_valid = matches!(o.get("mode").and_then(|v| v.as_str()), Some("rule" | "global" | "direct"));
+    if !mode_valid { o.insert("mode".into(), json!("rule")); }
     if o.get("ruleDefaultApplied").and_then(|v| v.as_bool()) != Some(true) {
-        o.insert("mode".into(), json!("rule")); o.insert("ruleDefaultApplied".into(), json!(true));
-    }
-    if !["rule","global","direct"].contains(&o.get("mode").and_then(|v| v.as_str()).unwrap_or("")) {
-        o.insert("mode".into(), json!("rule"));
+        o.insert("ruleDefaultApplied".into(), json!(true));
     }
     // 旧版单订阅迁移
     if let Some(old) = o.get("subscription").cloned() {

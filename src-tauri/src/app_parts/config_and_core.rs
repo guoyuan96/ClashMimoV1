@@ -142,9 +142,8 @@ fn controller_secret() -> Result<&'static str, String> {
             Ok(secret) => Ok(secret),
             Err(e) => {
                 // 持久化异常时仅使用本进程 CSPRNG 密钥，并记录告警；绝不使用可预测值。
-                let _ = std::fs::create_dir_all(data_dir());
-                let _ = std::fs::OpenOptions::new().create(true).append(true).open(error_log_file())
-                    .and_then(|mut f| writeln!(f, "[{}] controller secret persistence warning: {}", now_ms(), e));
+                append_log_line(&error_log_file(),
+                    &format!("{} [error] controller secret persistence warning: {}", chrono::Utc::now().to_rfc3339(), e));
                 Ok(value)
             }
         }

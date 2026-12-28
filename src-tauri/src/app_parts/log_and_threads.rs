@@ -23,6 +23,32 @@ fn rotate_log_copy_truncate(path: &Path, max_bytes: u64) -> bool {
         Err(_) => false,
     }
 }
+// 进程内日志写锁：轮转与整行写入必须串行。旧写法 writeln!(fh, "{} [error] {}", ts, line) 会拆成多次
+// write 系统调用，多线程并发时两条日志交错拼成一行（真机 error.log 2026-12-27 02:42 出现
+// `ts ts [error] [error] ...` 乱码实证）。现在都先拼好整行，再在锁内一次 write_all（O_APPEND）。
+// 锁序：只允许「先放 Shared 锁、再取 LOG_WRITE_LOCK」，持 LOG_WRITE_LOCK 时绝不再取 Shared 锁。
+static LOG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+/// 不加锁的整行单次写入（panic 钩子专用：panic 可能就发生在持 LOG_WRITE_LOCK 的线程，取锁会死锁）。
+fn append_log_line_raw(path: &Path, line: &str) {
+    if let Some(d) = path.parent() { let _ = std::fs::create_dir_all(d); }
+    let mut buf = String::with_capacity(line.len() + 1);
+    buf.push_str(line);
+    if !buf.ends_with('\n') { buf.push('\n'); }
+    if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = fh.write_all(buf.as_bytes());
+    }
+}
+/// 轮转检查 + 整行单次写入（所有应用侧写 core.log / error.log 的统一入口）。
+fn append_log_line(path: &Path, line: &str) {
+    let _g = LOG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    rotate_log_copy_truncate(path, LOG_MAX_BYTES);
+    append_log_line_raw(path, line);
+}
+fn rotate_log_safe(path: &Path, max_bytes: u64) -> bool {
+    let _g = LOG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    rotate_log_copy_truncate(path, max_bytes)
+}
 // 错误单独追加写入 logs/error.log（只追加、永不覆盖/清空），用户直接看这个文件排查。
 // 同一条错误 60 秒内只写一次：轮询类失败每 3 秒重试，不刷爆文件也不闪界面。
 fn append_error_log(shared: &SharedState, line: &str) {
@@ -33,12 +59,7 @@ fn append_error_log(shared: &SharedState, line: &str) {
         sh.ui.last_error_log_key = line.to_string();
         sh.ui.last_error_log_at = now;
     }
-    let f = error_log_file();
-    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
-    rotate_log_copy_truncate(&f, 5 * 1024 * 1024);
-    if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
-        let _ = writeln!(fh, "{} [error] {}", chrono::Utc::now().to_rfc3339(), line);
-    }
+    append_log_line(&error_log_file(), &format!("{} [error] {}", chrono::Utc::now().to_rfc3339(), line));
 }
 // ---- 后台线程纪律（P0-005）：统一命名创建、失败可感知、panic 记录并监督重启 ----
 fn spawn_named<F>(name: &str, f: F) -> Result<std::thread::JoinHandle<()>, String>
@@ -119,13 +140,14 @@ fn write_panic_diagnostics(logs: &Path, stamp: &str, thread: &str, loc: &str, ms
     if std::fs::metadata(&panic_log).map(|m| m.len()).unwrap_or(0) > 1024 * 1024 {
         let _ = std::fs::rename(&panic_log, logs.join("panic.log.1"));
     }
+    // 不取 LOG_WRITE_LOCK：panic 可能发生在持该锁的线程（取锁会死锁）；整行单次 write_all 减小交错窗口
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&panic_log) {
-        let _ = writeln!(f, "{} thread={} location={} panic={}", stamp, thread, loc, msg);
+        let _ = f.write_all(format!("{} thread={} location={} panic={}\n", stamp, thread, loc, msg).as_bytes());
     }
     let err_log = logs.join("error.log");
-    rotate_log_copy_truncate(&err_log, 5 * 1024 * 1024);
+    rotate_log_copy_truncate(&err_log, LOG_MAX_BYTES);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&err_log) {
-        let _ = writeln!(f, "{} [error] [PANIC] thread={} location={} {}", stamp, thread, loc, msg);
+        let _ = f.write_all(format!("{} [error] [PANIC] thread={} location={} {}\n", stamp, thread, loc, msg).as_bytes());
     }
 }
 /// P0-008：panic 钩子只做异步信号/锁安全的最小动作（直接追加文件，不取 Shared 锁），
@@ -152,18 +174,10 @@ fn push_log(shared: &SharedState, line: &str) {
         sh.ui.log_pending.push(entry);
         if sh.ui.log_pending.len() > 200 { sh.ui.log_pending.drain(..100); }
         sh.ui.log_write_count += 1;
-        let rotate = sh.ui.log_write_count % 500 == 0;
-        if rotate {
-            // 截断式轮转（保留 inode）：root 内核常驻持有 core.log 的 O_APPEND fd，rename 会让它继续写 .1 且新日志丢失
-            rotate_log_copy_truncate(&core_log_file(), 5 * 1024 * 1024);
-        }
         sh.runtime.quitting
     };
-    let f = core_log_file();
-    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
-    if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
-        let _ = writeln!(fh, "{} {}", chrono::Utc::now().to_rfc3339(), line);
-    }
+    // 整行单次写入 + 锁内轮转（原先在 Shared 锁内每 500 行轮转一次，轮转截断与并发写可能撕裂某一行）
+    append_log_line(&core_log_file(), &format!("{} {}", chrono::Utc::now().to_rfc3339(), line));
     if quitting { return; }
     // P2 日志实时推送：批量合并推送（不是逐行 emit）——error/warning 立即推，
     // 其余最多 500ms 一批；前端按 seq 去重增量追加，logs 轮询保留作兜底校准。
