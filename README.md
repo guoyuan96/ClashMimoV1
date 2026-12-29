@@ -1,4 +1,4 @@
-# ClashMimoV1 当前状态（2026-12-29 v1.0.0 打包发布，以此为准）
+# ClashMimoV1 当前状态（2026-12-30 真机验收通过，以此为准）
 
 - 工程：`~/Desktop/ClashMimoV1`（Tauri 2 + Rust + Vue 3，仅 Apple Silicon）；运行 App `~/Desktop/ClashMimoV1.app`（未签名，首次右键「打开」）；数据目录 `~/Library/Application Support/VueClashMimoV1/`。
 - 身份/端口：产品名 `ClashMimoV1`，identifier `com.guoyuan.vueclashmimo.gptv1`；mixed 47617 / control 19092 / DNS 1055 / 查 IP 47618–47637 / 热更新 47638 / 单实例 47639；fake-ip 198.20.0.1/16。
@@ -18,8 +18,9 @@
   - 发布包对 `.app` 做整包 ad-hoc 签名（`codesign --force --deep --sign -`，`codesign --verify --deep --strict` 通过）；仍**未**使用 Apple 开发者签名、未公证，首次打开按 `RELEASE_NOTES.md` 右键「打开」。
   - 产物：`~/Desktop/ClashMimoV1.app`（新构建）；`src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/ClashMimoV1_1.0.0_aarch64.dmg`（34M，SHA-256 `e875200c00c8c12f7ed60ff2f83791bba801d6c46f60f79ccca77f82fb8a412a`）；仓库根 `ClashMimoV1.app.zip`（29M，SHA-256 `8b5fedc86a58d339dac17de7362220eb704dfb9f8c2c9a4e78939a84d9d06d7e`）。
   - 发布：GitHub `guoyuan96/ClashMimoV1` tag `v1.0.0` + Release（附 DMG 与 `.app.zip`）。
-- 验证（2026-12-29 最终）：Rust `cargo test --offline` 72 passed / 0 failed / 1 ignored；Node `node --test tests/*.test.mjs` 93 pass / 0 fail / 0 skip。打包后**未做真机 GUI 点击/长测**。
-- 仍未做/未验证：真机 GUI 验证（点 X 隐藏 / Dock 退出清理 / TUN 开关 / 系统代理开关）；关闭 Clash Verge 后本软件成功接管；TUN 实际接管（只读核对到 v5 助手/内核/sudoers 已装，`tun.enable=false`）；24/48/72h 长测；Apple 开发者签名与公证（按未签名发布，仅整包 ad-hoc 签名）。
+- 验证（2026-12-29 最终）：Rust `cargo test --offline` 72 passed / 0 failed / 1 ignored；Node `node --test tests/*.test.mjs` 93 pass / 0 fail / 0 skip。
+- 真机验收（2026-12-30，桌面 v1.0.0 `.app` + v5 root 内核）已通过：点 X 隐藏到后台（进程与 47617/19092 仍在）；系统代理开（`scutil --proxy` 三协议指向 127.0.0.1:47617，走 47617 访问 baidu 200，`接管前验证…出口 IP 107.167.18.116 真通`）与关（三协议 Enable=0、Wi-Fi proxy `Enabled: No`、`close-proxy committed`）；TUN 开（`utun7 inet 198.20.0.1`、1/2/4/8/16/32/64/96… 分流路由走 utun7、不带代理环境直连 `api.ipify.org` 出口 IP 与节点一致 `107.167.18.116`）与关（utun7 与路由清零、默认路由回 en1、直连与 47617 均 200）；Cmd+Q 完全退出（`RunEvent::Exit` 日志链完整、App 与 root 内核退出、端口全关、系统代理还原为 0、终端环境无 47617 残留）。全程 `error.log` 无新增，`transactions.json` 40 条全 committed、0 pending。测试临时截图已全部清理（`/tmp` 无残留）。
+- 仍未做/未验证：关闭 Clash Verge 后从系统代理切到本软件接管的实测（当前 Clash Verge 也在运行）；Dock 右键「退出」（与 Cmd+Q 同走 `RunEvent::Exit`，未单独点）；24/48/72h 长测；Apple 开发者签名与公证（按未签名发布，仅整包 ad-hoc 签名）。
 - 下方为历史记录，与本节冲突处以本节为准（如旧条目里的「点 X 与 Dock 退出都完全退出」「未打包」「TUN 助手尚未安装」「TUN 助手升级未完成」等均已被取代）。
 
 ---

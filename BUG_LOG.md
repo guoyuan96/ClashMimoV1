@@ -1,3 +1,18 @@
+## 2026-12-30 v1.0.0 真机验收：系统代理 / TUN / 点 X 隐藏 / Cmd+Q 退出清理
+
+标签：#真机验收 #系统代理 #TUN #退出清理 #点X隐藏 #日志 #v1.0.0
+
+- 环境：桌面 `~/Desktop/ClashMimoV1.app` v1.0.0（arm64、ad-hoc 签名），v5 特权助手拉起 root 内核；启动日志「内核已由其他启动流程拉起，确认运行中」（不再误报「内核已自动重启」），47617/19092/47639 正常监听。
+- 点 X 隐藏（2026-12-29 21:40 日志已验）：窗口隐藏、App 与 root 内核保留、端口继续监听。
+- 系统代理开启：点击首页开关后 `scutil --proxy` 三协议 Enable=1 指向 127.0.0.1:47617；走 47617 访问 `http://www.baidu.com` 200（0.08s）；日志「接管前验证：当前节点 [Ghepler] 美国洛杉矶2 真流量查到出口 IP 107.167.18.116，真通」；`transactions.json` `open-proxy committed`。
+- 系统代理关闭：点击开关后 `scutil --proxy` 三协议 Enable=0；`networksetup -getwebproxy Wi-Fi` 为 `Enabled: No`；`close-proxy committed`；内核仍常驻运行。
+- TUN 开启（系统代理已关）：日志「TUN 已接管数据包：虚拟网卡 utun7 已创建，分流路由走 utun7（热重载，内核未重启）」；`state.tun=true`；`utun7 inet 198.20.0.1`；`netstat -rn` 出现 `1/2/4/8/16/32/64/96… → utun7` 分流路由；不带任何代理环境变量 `curl https://api.ipify.org` 返回 `107.167.18.116`（与节点出口一致，实证流量确实走 TUN）；系统代理保持 0。
+- TUN 关闭：日志「TUN 已关闭（热重载，内核常驻未杀…）」「关 TUN 清理终端注入：终端环境变量已清除」；`state.tun=false`；utun7 接口与 utun7 路由均清零；默认路由回 en1；直连与 47617 代理访问均 200。
+- Cmd+Q 完全退出（系统代理处于开启时）：日志链「收到 RunEvent::Exit（Dock 退出/Cmd+Q），退出清理」→「退出清理入口」→「退出清理开始：还原网络、清终端注入、停内核」→「退出还原终端注入：终端环境变量已清除」→「退出清理结束」；App（38750）与 root 内核（38899）退出；47617/19092/47639 全关；`scutil --proxy` 三协议 Enable=0、Wi-Fi proxy `Enabled: No`；`transactions.json` 最新 `tun-toggle/open-proxy/close-proxy` 均 committed；`~/.zshrc` 等无 47617 残留；`~/proxy` 守卫按端口监听导出（Clash Verge 7897 在监听导出 7897；47617 已关不导出）。
+- 日志/错误：整个测试期间 `error.log` 无新增（仍为 2026-12-27 12:41、10273 字节）；`transactions.json` 40 条全部 committed、0 pending。
+- 方法/清理备注：WebView AX 仅骨架，使用窗口截图坐标点击（computer-use）；期间系统「绕过无预览窗口选择器」授权框已点「允许」；测试截图/临时 Swift 工具全在 `/tmp`，测试完已删除（`/tmp` 本次临时文件 0 残留）。
+- 仍未做/未验：关闭 Clash Verge 后从系统代理切到本软件接管（当前 Clash Verge 进程在运行）；Dock 右键退出菜单（与 Cmd+Q 同走 RunEvent::Exit，未单独点）；24/48/72h 长测；Apple 开发者签名与公证。
+
 ## 2026-12-29 v1.0.0 最终全量检查 + 打包发布
 
 标签：#发布 #v1.0.0 #打包 #DMG #全量检查 #未签名
@@ -577,6 +592,7 @@
 - 构建缓存清理：测试/构建完成后按用户要求删除 `src-tauri/target`、`node_modules`、`dist`、`renderer-dist`、`src-tauri/gen` 等编译/缓存产物，仅保留源码（部署的 `~/Desktop/VueClashMimoV2.app` 与数据目录热更新文件不受影响）。
 
 ## 更新日志
+- 2026-12-30 03:52 v1.0.0 真机验收（系统代理开/关、TUN 开/关实测流量、点 X 隐藏、Cmd+Q 退出清理、error.log 无新增、transactions 0 pending；测试临时文件已清理）；README 顶部当前状态同步。
 - 2026-12-29 01:12 v1.0.0 最终全量检查通过（Node 93/0，Rust 72/0/1 ignored）并打包发布：arm64 `.app` 构建 + 整包 ad-hoc 签名、`hdiutil` 手工生成并校验 DMG（Tauri `bundle_dmg.sh` 因新版 macOS grep 正则报错）、桌面放置新 App、更新 `.app.zip`、提交打 tag `v1.0.0` 并创建 GitHub Release（附 DMG 与 zip）；README 当前状态与 BUG_LOG 同步。
 - 2026-12-29 00:45 桌面 ClashMimoV1 审计修复批：error/core/panic 日志加 `LOG_WRITE_LOCK` 整行单次 write 修复交错乱码；`sudoers_rule_ok` 识别 v5 `Defaults!` 行 + sudoers 不可读不再误报 upgradeRequired；`migrate_state` 不覆盖用户 global/direct；系统代理异步验证文案修正 + 手动节点不被自动切换；轮询不再误报「内核已自动重启」；TUN 取消授权不残留 aborted 事务；mode/select-proxy 不再忽略内核 API 失败；traffic 去 unwrap；Rust 72/72+1 ignored、Node 93/93；README/09 文档口径清理。未重新打包、未真机。
 - 2026-12-27 真机验收（01:30–01:37）：docs 13 个 md 移至 `~/Desktop/AppProject/workbuddy/VueClashMimoGPT/`（docs 原位留符号链接）；最新源码重建 `.app` 真机启动（自动起内核 45617）/退出清理通过；真机 `toggle(true)`/`tun(true)` 均被其他代理软件占用互斥保护拒绝并记录文案，Wi-Fi 系统代理 7897（Clash Verge）前后一致未抢；`link-diag` 实测出口 198.2.204.34 等成功、`global-script-status`/脱敏诊断包导出（0600）通过；发现并修复 `helper_integrity_report` 字段反转 bug 与单测写真实日志 bug；cargo 51/51（+1 ignored 真机用例通过）、node 61 项 60 过 1 skip。
