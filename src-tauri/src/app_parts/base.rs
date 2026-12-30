@@ -33,6 +33,7 @@ pub struct StatsDomain {
     traffic_prev: HashMap<String, (u64, u64, i64)>,
     node_switch_at: i64,
     node_switching: bool,
+    quota_403_at: i64,
 }
 pub struct UiDomain {
     logs: Vec<Value>,
@@ -75,7 +76,7 @@ impl Shared {
         Self {
             data: Mutex::new(DataDomain { state, recovered_from, last_unsupported_key: String::new() }),
             runtime: Mutex::new(RuntimeDomain { core: None, core_pid: 0, core_started_at: 0, run, quitting: false, proxy_lease: None, terminal_previous: Vec::new(), proxy_busy: 0, tun_learn_deadline: 0, config_fingerprint: 0, core_log_offset: u64::MAX, restart_fails: 0, restart_next_at: 0 }),
-            stats: Mutex::new(StatsDomain { last_totals: (0, 0, 0), speed: json!({}), last_proxy_speed: None, traffic: None, traffic_dirty: false, traffic_saved_at: 0, traffic_prev: HashMap::new(), node_switch_at: 0, node_switching: false }),
+            stats: Mutex::new(StatsDomain { last_totals: (0, 0, 0), speed: json!({}), last_proxy_speed: None, traffic: None, traffic_dirty: false, traffic_saved_at: 0, traffic_prev: HashMap::new(), node_switch_at: 0, node_switching: false, quota_403_at: 0 }),
             ui: Mutex::new(UiDomain { logs: Vec::new(), poll_fail_logged: false, last_callback_alert_at: 0, log_write_count: 0, app: None, net_cache: None, proxy_cache: None, last_error_log_key: String::new(), last_error_log_at: 0, log_seq: 0, log_pending: Vec::new(), log_last_emit_ms: 0, pending_focus: false }),
         }
     }

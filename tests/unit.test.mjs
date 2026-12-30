@@ -904,13 +904,13 @@ test('identity isolated as ClashMimoV1, data dir VueClashMimoV1', () => {
   const pkg = JSON.parse(read('../package.json'))
   const conf = JSON.parse(read('../src-tauri/tauri.conf.json'))
   const rs = read('../src-tauri/src/app_parts/base.rs')
-  assert.equal(pkg.version, '1.0.0')
+  assert.equal(pkg.version, '1.0.1')
   assert.equal(pkg.name, 'clash-mimo-v1')
   assert.equal(conf.productName, 'ClashMimoV1')
   assert.equal(conf.app.windows[0].title, 'ClashMimoV1')
   assert.match(read('../src-tauri/Cargo.toml'), /^name = "clash-mimo-v1"$/m)
   assert.match(read('../index.html'), /<title>ClashMimoV1<\/title>/)
-  assert.equal(conf.version, '1.0.0')
+  assert.equal(conf.version, '1.0.1')
   assert.equal(conf.identifier, 'com.guoyuan.vueclashmimo.gptv1')
   assert.match(rs, /join\("VueClashMimoV1"\)/)
   assert.match(rs, /const MIXED_PORT: u16 = 47617/)
@@ -933,10 +933,10 @@ test('shared domain locks split: app_parts complete, four locks, no single-lock 
     assert.match(rs, new RegExp(field + ': Mutex<' + dom + '>'), 'Shared 缺 ' + field + ' 领域锁')
   assert.match(rs, /pub type SharedState = Arc<Shared>;/)
   assert.doesNotMatch(rs, /Arc<Mutex<Shared>>/, '单锁 Arc<Mutex<Shared>> 残留')
-  // 领域字段数：data3/runtime13/stats9/ui13，增删字段须同步归域
+  // 领域字段数：data3/runtime13/stats10/ui13，增删字段须同步归域
   const fieldCount = dom => rs.match(new RegExp('pub struct ' + dom + ' \\{([\\s\\S]*?)\\n\\}'))[1]
     .split('\n').filter(l => /^    \w+:/.test(l)).length
-  assert.deepEqual(['DataDomain','RuntimeDomain','StatsDomain','UiDomain'].map(fieldCount), [3, 13, 9, 13])
+  assert.deepEqual(['DataDomain','RuntimeDomain','StatsDomain','UiDomain'].map(fieldCount), [3, 13, 10, 13])
   // 全锁锁序固定 data->runtime->stats->ui（lock fail-closed 与 lock_recover 两处一致，防死锁）
   for (const fn of ['fn lock(&self)', 'fn lock_recover(&self)']) {
     const body = rs.slice(rs.indexOf(fn), rs.indexOf(fn) + 600)

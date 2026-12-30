@@ -930,4 +930,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn quota_403_line_detection_and_pid_restart_classification() {
+        let line = "time=\"2026-12-30T20:17:01.634338000+08:00\" level=warning msg=\"[TCP] dial PROXY (match DomainSuffix/ip-api.com) 127.0.0.1:58909 --> ip-api.com:80 error: can not connect remote err code: 403\"";
+        assert!(is_quota_exhausted_line(line));
+        assert!(is_quota_exhausted_line("[TCP] dial PROXY ... 失败：流量已用尽"));
+        assert!(!is_quota_exhausted_line("time=\"...\" level=warning msg=\"[TCP] dial PROXY ... timeout\""));
+        assert!(!is_quota_exhausted_line("HTTP 403 from target website"), "目标站 403 不是上游配额 403");
+        assert!(same_core_pid_after_ensure(37135, 37135));
+        assert!(!same_core_pid_after_ensure(0, 37135));
+        assert!(!same_core_pid_after_ensure(37135, 38899));
+    }
+
 }

@@ -1,3 +1,15 @@
+## 2026-12-30 300G 流量用尽复盘：配额耗尽识别 + 启动误报修复 + v1.0.1 重打包
+
+标签：#流量用尽 #300G #403 #配额耗尽 #自动切换 #启动日志误报 #v1.0.1 #重打包 #复盘
+
+- 事实核对（为什么节点全挂）：`state.json` 订阅 `Ghepler` 的 `subscription-userinfo` 快照（更新时间 2026/12/29 20:23:30）为 `total=322122547200`（300 GiB）、`downloadBytes/used=314056580056`（292.5 GiB，97.5%）、`remaining=8065967144`（7.51 GiB）、到期 2027/06/22。之后 V1 `traffic.log` 记录：12-29 21:00 时段 1.56 GB、22:00 1.81 MB、23:00 2.96 MB、12-30 00:00 2.97 MB、01:00 1.44 MB、02:00 1.99 MB、03:00 63.72 MB、20:16–20:19 约 22 KB（合计约 1.63 GiB；21:00 那 1.56 GB 发生时 V1 系统代理在线，为真实过代理流量，日志无 `speedtest` 调用记录，自动验证只查 3 个 IP 站点）。V1 全量账本（`traffic-stats.json`：12-27 39.00 MB + 12-29 1.83 GB + 12-30 70.14 MB）≈ 1.94 GiB。结论：300G 在 12-29 20:23 前已被用掉 97.5%，V1 自身自动行为没有 300G 级流量（`speedtest` 无 UI 入口、自动验证为几 KB 级 IP 查询、内核健康检查 gstatic/300s）；余额最后 5–7 GiB 由 V1 之后约 1.7 GiB + 其他代理/设备消耗（V1 账本不含 V1 未运行时的 Clash Verge 流量，无法还原全部去向）。
+- 今天 12-30 20:16–20:19 桌面 v1.0.0 复现：全部节点返回 `can not connect remote err code: 403`（mihomo 日志），查 IP HTTP 502，20:17:06「接管前验证：当前节点 [Ghepler] 美国洛杉矶2 真流量不通（HTTP 502）」→ 20:17:09「自动切换失败：在 /proxies 里找不到包含候选节点的订阅分组」（桌面 v1.0.0 仍是旧候选过滤）→「系统代理已开启但真流量验证失败：当前节点真流量不通且无可用节点可切换」——403 被误报成普通超时/无可用节点。
+- 新修 11（配额耗尽 403 识别与降噪）：`base.rs::StatsDomain` 新增 `quota_403_at`；`node_switch.rs` 新增 `is_quota_exhausted_line`（匹配 `dial PROXY/GLOBAL` 且 `err code: 403`/中文流量用尽或到期字样）、`note_quota_exhausted`（10 分钟节流提示「节点返回 403：订阅流量可能已用尽或已到期，请到订阅站查看剩余流量/续费（已暂停自动换节点…）」）、`quota_blocked_recent`；`maybe_switch_on_timeout` 先识别 403 并记录，`trigger_node_switch` 在 10 分钟内直接跳过（不再每 30 秒全量测速 39 节点/刷误导日志）；`verify_current_node_or_switch` 遇 403 停止换节点并返回「订阅流量可能已用尽或已到期（节点返回 403），请到订阅站查看剩余流量/续费」；`probe_network.rs::proxy_info` 失败时若 403 标志有效在错误和日志追加同义提示（不再报「已触发自动换节点」）。
+- 新修 12（启动日志误报「内核已自动重启」）：`core_tun.rs::polling_loop` 在 `ensure_core` 前后记录 `core_pid`，新增 `same_core_pid_after_ensure`；pid 非 0 且未变时记「内核已由其他启动流程拉起，确认运行中」，不再因 `Ok("内核已启动")` 不等于 `Ok("内核已在运行")` 而误报「内核不在（常驻模式），自动拉起内核 / 内核已自动重启」（今天 20:16:42.332 pid=37135 后 0.14s 误报实证）。
+- 单测：`app.rs` 新增 `quota_403_line_detection_and_pid_restart_classification`；`tests/unit.test.mjs` 领域字段计数 9→10、版本断言 1.0.1。结果 Rust `74 passed / 0 failed / 1 ignored`；Node `93 pass / 0 fail / 0 skip`。
+- v1.0.1 重打包与发布：版本 `package.json`/`tauri.conf.json`/`Cargo.toml` 升 `1.0.1`；`CARGO_NET_OFFLINE=true npm run tauri -- build --target aarch64-apple-darwin --bundles app` 成功（vite 构建并重签 `renderer-dist` 9 文件、release 编译 1m）；二进制核对含新 403 提示与 pid 判定字符串；桌面 `~/Desktop/ClashMimoV1.app` 已替换为 1.0.1 且签名验证通过（旧 v1.0.0 备份已清理）；`hdiutil create` 手工生成 DMG（`hdiutil verify` 通过、只读挂载复核 App 签名通过）；仓库根 `ClashMimoV1.app.zip` 重打；SHA-256：DMG `65ab5a2d7988fd4cc2726d8c0141bb826d8a36185787eeedc1a8ebb3c7bee359`、zip `57aa58783ccba6651a986eb09397da1a8e6c2452bbb175b29e476ef21be955f5`；提交推送、tag 与 GitHub Release `v1.0.1`。
+- 仍存/未验（如实）：① 订阅用量只在刷新订阅成功时更新，用尽后刷新被服务商拒绝则页面仍显示 12-29 快照「剩余 7.5 GiB」，不会自动变「已用尽」；② 403 识别基于当前 mihomo 日志文本（provider 若改错误码/文案需同步）；③ 配额充值/重置前无法做 V1 真流量端到端复核；④ 仍无 24/48/72h 长测、无 Apple 公证。12-30 上一段「12-30 的候选过滤修复尚未重新打包」由 v1.0.1 重打包解决（见上）。
+
 ## 2026-12-30 关闭 Clash Verge 后接管测试 + 审计排查报告 + 自动切节点候选过滤 bug
 
 标签：#真机验收 #关闭ClashVerge #系统代理接管 #自动切换 #内置伪节点 #COMPATIBLE #审计方法 #报告 #节点全挂
@@ -605,6 +617,7 @@
 - 构建缓存清理：测试/构建完成后按用户要求删除 `src-tauri/target`、`node_modules`、`dist`、`renderer-dist`、`src-tauri/gen` 等编译/缓存产物，仅保留源码（部署的 `~/Desktop/VueClashMimoV2.app` 与数据目录热更新文件不受影响）。
 
 ## 更新日志
+- 2026-12-30 20:50 300G 流量用尽复盘：查清状态快照 292.5/300 GiB 已用、V1 自身账本约 1.94 GiB；新增节点 403（流量用尽/到期）识别与 10 分钟节流、暂停自动换节点、查 IP/验证文案提示（`StatsDomain.quota_403_at`、`is_quota_exhausted_line` 等）；修复启动日志误报自动重启（pid 前后比较）；新增单测；版本升 1.0.1 并重新打包 `.app`/DMG、更新桌面 App 与 GitHub Release v1.0.1；Rust 74/0/1、Node 93/0。
 - 2026-12-30 20:30 关闭 Clash Verge 后接管测试：系统代理写入/事务/关闭/退出清理通过，端到端真流量因 39 个订阅节点全 503/504 未通过；修复自动切节点候选漏 `COMPATIBLE` 等内置伪节点（`is_builtin_proxy_name` + 单测），Rust 73/0/1、Node 93/0；新增 `docs/engineering/10_AUDIT_METHOD_AND_CASES.md` 审计方法报告；README 同步（未重新打包）。
 - 2026-12-30 03:52 v1.0.0 真机验收（系统代理开/关、TUN 开/关实测流量、点 X 隐藏、Cmd+Q 退出清理、error.log 无新增、transactions 0 pending；测试临时文件已清理）；README 顶部当前状态同步。
 - 2026-12-29 01:12 v1.0.0 最终全量检查通过（Node 93/0，Rust 72/0/1 ignored）并打包发布：arm64 `.app` 构建 + 整包 ad-hoc 签名、`hdiutil` 手工生成并校验 DMG（Tauri `bundle_dmg.sh` 因新版 macOS grep 正则报错）、桌面放置新 App、更新 `.app.zip`、提交打 tag `v1.0.0` 并创建 GitHub Release（附 DMG 与 zip）；README 当前状态与 BUG_LOG 同步。

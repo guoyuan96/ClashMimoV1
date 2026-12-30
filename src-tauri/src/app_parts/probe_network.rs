@@ -494,7 +494,15 @@ fn proxy_info(shared: &SharedState) -> Result<Value, String> {
         (Some(i), Some(c)) if i.get("ip").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) => (i, c),
         _ => {
             let msg = if last_err.is_empty() { "查代理IP失败，请重试".to_string() } else { last_err };
-            push_log(shared, &format!("level=error 查代理IP失败：{}（已触发自动换节点，30 秒冷却）", msg));
+            let quota = quota_blocked_recent(shared);
+            let msg = if quota {
+                format!("{}（节点返回 403：订阅流量可能已用尽或已到期，请到订阅站查看剩余流量/续费）", msg)
+            } else { msg };
+            if quota {
+                push_log(shared, &format!("level=error 查代理IP失败：{}（已暂停自动换节点，30 秒冷却）", msg));
+            } else {
+                push_log(shared, &format!("level=error 查代理IP失败：{}（已触发自动换节点，30 秒冷却）", msg));
+            }
             // 查 IP 三站全失败 = 当前节点真流量不通，主动换节点，
             // 不等 root 内核日志尾随、更不能一直 502 到用户手动换
             trigger_node_switch(shared);

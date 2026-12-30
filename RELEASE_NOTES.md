@@ -1,4 +1,11 @@
-# ClashMimoV1 v1.0.0 发布说明
+# ClashMimoV1 v1.0.1 发布说明
+
+## v1.0.1 变更（2026-12-30）
+
+- 自动切换候选过滤排除 8 个内置伪节点（`DIRECT/REJECT/REJECT-DROP/PASS/PASS-RULE/COMPATIBLE/GLOBAL/PROXY`），不再出现「找不到包含候选节点的订阅分组」的误导报错。
+- 识别节点上游 `403`（订阅流量用尽/到期）：提示「订阅流量可能已用尽或已到期，请到订阅站查看剩余流量/续费」，并暂停自动换节点（10 分钟节流），查 IP 失败时给出同样提示，不再误报为普通节点超时。
+- 修复启动日志误报「内核已自动重启」：按拉起前后 pid 是否变化判定，pid 未变时记「内核已由其他启动流程拉起，确认运行中」。
+- 包含 v1.0.0 之后的全部审计修复（日志并发整行写、v5 sudoers 校验、state 迁移保留模式、事务回滚、流量统计去 unwrap 等）。
 
 ## 是什么
 
@@ -19,7 +26,7 @@ macOS 代理客户端（Tauri + Rust + Vue，内置 mihomo v1.19.35 内核）。
 2. 若仍被拦：系统设置 → 隐私与安全性 → 拉到下方找到 ClashMimoV1 被拦截的提示 → 点「仍要打开」，再确认。
 3. 若提示“已损坏”：在终端执行 `xattr -dr com.apple.quarantine /Applications/ClashMimoV1.app` 后再打开（路径按实际安装位置改）。
 
-只从本仓库 GitHub Release 下载，不要用来源不明的副本；Release 页附 SHA-256，下载后可核对：`shasum -a 256 ClashMimoV1_1.0.0_aarch64.dmg`。
+只从本仓库 GitHub Release 下载，不要用来源不明的副本；Release 页附 SHA-256，下载后可核对：`shasum -a 256 ClashMimoV1_1.0.1_aarch64.dmg`。
 
 ## 首次使用
 
@@ -37,3 +44,4 @@ macOS 代理客户端（Tauri + Rust + Vue，内置 mihomo v1.19.35 内核）。
 - 仅 arm64；未签名未公证（见上）。
 - 热更新界面只读，敏感操作用打包界面。
 - 订阅自动更新默认 24 小时，可在设置关闭。
+- 订阅流量/到期由服务商控制；流量用尽或到期后节点会返回 403，应用会提示并暂停自动换节点，需到订阅站续费或等重置。

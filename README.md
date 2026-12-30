@@ -1,4 +1,4 @@
-# ClashMimoV1 当前状态（2026-12-30 真机验收 + 关闭 Clash Verge 后接管测试，以此为准）
+# ClashMimoV1 当前状态（2026-12-30 晚 300G 流量用尽复盘 + v1.0.1 重打包，以此为准）
 
 - 工程：`~/Desktop/ClashMimoV1`（Tauri 2 + Rust + Vue 3，仅 Apple Silicon）；运行 App `~/Desktop/ClashMimoV1.app`（未签名，首次右键「打开」）；数据目录 `~/Library/Application Support/VueClashMimoV1/`。
 - 身份/端口：产品名 `ClashMimoV1`，identifier `com.guoyuan.vueclashmimo.gptv1`；mixed 47617 / control 19092 / DNS 1055 / 查 IP 47618–47637 / 热更新 47638 / 单实例 47639；fake-ip 198.20.0.1/16。
@@ -11,7 +11,9 @@
   4. `core_tun.rs`：系统代理开启后异步真流量验证失败文案改为「已开启但真流量验证失败：当前节点真流量不通且无可用节点可切换」（旧文案自相矛盾）；手动选节点（`selectionSource=manual`）不被自动切换覆盖；轮询不再把其他流程拉起内核误报为「内核已自动重启」。
   5. `ipc_dispatch.rs`：`tun` 分支 `tx_begin` 移到助手确认之后，授权取消不再残留 aborted 事务；`mode`（global→PROXY）与 `select-proxy`（PROXY→订阅分组）不再静默忽略内核 API 失败，失败按事务回滚。
   6. `traffic.rs`：去掉流量采样/快照的 `unwrap()`，`traffic` 缺失时安全返回默认值。
-  7. 2026-12-30（关闭 Verge 后接管测试现场发现）：`node_switch.rs::pick_fastest_alive_excluding` 的候选过滤只排除 4 个名字，漏掉 `COMPATIBLE/PASS/PASS-RULE/REJECT-DROP`；真实节点全挂时 `COMPATIBLE` 测速 78ms 被误当唯一存活候选，随后必然报「找不到包含候选节点的订阅分组」。已新增 `base.rs::is_builtin_proxy_name` 统一排除 8 个内置/别名并补单测（未重新打包，桌面 v1.0.0 二进制仍是旧过滤）。
+  7. 2026-12-30（关闭 Verge 后接管测试现场发现）：`node_switch.rs::pick_fastest_alive_excluding` 的候选过滤只排除 4 个名字，漏掉 `COMPATIBLE/PASS/PASS-RULE/REJECT-DROP`；真实节点全挂时 `COMPATIBLE` 测速 78ms 被误当唯一存活候选，随后必然报「找不到包含候选节点的订阅分组」。已新增 `base.rs::is_builtin_proxy_name` 统一排除 8 个内置/别名并补单测（已在 v1.0.1 重新打包）。
+  8. 2026-12-30 晚（300G 流量用尽复盘）：节点上游返回 `err code: 403` 时不再按普通超时报「无可用节点」——`StatsDomain` 增加 `quota_403_at`，`is_quota_exhausted_line`/`note_quota_exhausted`/`quota_blocked_recent` 识别 403，10 分钟节流提示「订阅流量可能已用尽或已到期，请到订阅站查看剩余流量/续费」，期间暂停自动换节点；`verify_current_node_or_switch` 与 `proxy_info` 同步返回该提示。
+  9. 2026-12-30 晚：启动日志误报「内核已自动重启」修复——`polling_loop` 比较 `ensure_core` 前后 `core_pid`（`same_core_pid_after_ensure`），pid 未变只记「内核已由其他启动流程拉起，确认运行中」。
 - 日志核对（2026-12-29）：数据目录 `logs/error.log` 最后一条是 2026-12-27 12:41，之后无新错误；里面的 FORBIDDEN 来自已删除的旧热更新界面、TUN 助手空原因来自旧版 stderr 未捕获（代码已修），均为历史记录。`logs/core.log` 2026-12-29 00:26:25–00:26:40 出现 mihomo `dns resolve failed ... connect: network is unreachable`，同时段 Wi-Fi 短暂断网（00:33 已恢复、curl baidu=200），不是配置错误；内核常驻（pid 1343）与 19092 控制口正常。
 - 2026-12-29 01:09 v1.0.0 发布打包：
   - 最终全量检查：Node 93 pass / 0 fail / 0 skip；Rust 72 passed / 0 failed / 1 ignored（真机 ignored 用例未跑）；`tauri build --target aarch64-apple-darwin --bundles app dmg` 编译 `.app` 成功（arm64、`1.0.0`、`com.guoyuan.vueclashmimo.gptv1`、最低 macOS 11.0）。
@@ -19,10 +21,12 @@
   - 发布包对 `.app` 做整包 ad-hoc 签名（`codesign --force --deep --sign -`，`codesign --verify --deep --strict` 通过）；仍**未**使用 Apple 开发者签名、未公证，首次打开按 `RELEASE_NOTES.md` 右键「打开」。
   - 产物：`~/Desktop/ClashMimoV1.app`（新构建）；`src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/ClashMimoV1_1.0.0_aarch64.dmg`（34M，SHA-256 `e875200c00c8c12f7ed60ff2f83791bba801d6c46f60f79ccca77f82fb8a412a`）；仓库根 `ClashMimoV1.app.zip`（29M，SHA-256 `8b5fedc86a58d339dac17de7362220eb704dfb9f8c2c9a4e78939a84d9d06d7e`）。
   - 发布：GitHub `guoyuan96/ClashMimoV1` tag `v1.0.0` + Release（附 DMG 与 `.app.zip`）。
-- 验证（2026-12-30）：Rust `cargo test --offline` **73 passed / 0 failed / 1 ignored**（新增内置伪节点过滤单测）；Node `node --test tests/*.test.mjs` **93 pass / 0 fail / 0 skip**。
+- 验证（2026-12-30 晚，v1.0.1）：Rust `cargo test --offline` **74 passed / 0 failed / 1 ignored**（新增内置伪节点过滤、403 识别/pid 误报单测）；Node `node --test tests/*.test.mjs` **93 pass / 0 fail / 0 skip**。
 - 真机验收（2026-12-30，桌面 v1.0.0 `.app` + v5 root 内核）已通过：点 X 隐藏到后台（进程与 47617/19092 仍在）；系统代理开（`scutil --proxy` 三协议指向 127.0.0.1:47617，走 47617 访问 baidu 200，`接管前验证…出口 IP 107.167.18.116 真通`）与关（三协议 Enable=0、Wi-Fi proxy `Enabled: No`、`close-proxy committed`）；TUN 开（`utun7 inet 198.20.0.1`、1/2/4/8/16/32/64/96… 分流路由走 utun7、不带代理环境直连 `api.ipify.org` 出口 IP 与节点一致 `107.167.18.116`）与关（utun7 与路由清零、默认路由回 en1、直连与 47617 均 200）；Cmd+Q 完全退出（`RunEvent::Exit` 日志链完整、App 与 root 内核退出、端口全关、系统代理还原为 0、终端环境无 47617 残留）。全程 `error.log` 无新增，`transactions.json` 40 条全 committed、0 pending。测试临时截图已全部清理（`/tmp` 无残留）。
 - 关闭 Clash Verge 后接管测试（2026-12-30 20:16–20:20，桌面 v1.0.0 `.app`）：Verge 主进程及其 `verge-mihomo` 已退出（7897 closed，仅剩 root 常驻服务 `clash-verge-service` 空闲）、系统代理全 0 时启动 V1（root 内核 pid 37135、47617/19092/47639 监听）；开系统代理后 `scutil --proxy` 三协议 Enable=1 → 127.0.0.1:47617，`open-proxy` 事务 4 步全 ok 并 committed；关开关后 Enable=0、`close-proxy committed`；Cmd+Q 清理日志链完整、进程与端口全部释放。**但端到端真流量未通过**：39 个订阅节点 8 秒超时全 503/504（0 活），当前节点查 IP 得 HTTP 502，异步验证失败并如实记入 `error.log`（+2 行，10273→10646）；同时抓到并修复候选过滤漏 `COMPATIBLE` 的 bug（见上第 7 条）。详见 `docs/engineering/10_AUDIT_METHOD_AND_CASES.md`。
-- 仍未做/未验证：Dock 右键「退出」（与 Cmd+Q 同走 `RunEvent::Exit`，未单独点）；24/48/72h 长测；Apple 开发者签名与公证（按未签名发布，仅整包 ad-hoc 签名）；12-30 的候选过滤修复尚未重新打包进桌面 `.app`/DMG。
+- **300G 流量用尽复盘（2026-12-30 晚，重要）**：`state.json` 订阅 `Ghepler` 的用量快照（12/29 20:23:30 刷新）为 `total=300 GiB`、`used=292.5 GiB（97.5%）`、`remaining=7.51 GiB`。之后 V1 `traffic.log` 记录约 1.63 GiB（21:00 时段 1.56 GB 为系统代理在线时的真实过代理流量；无 `speedtest` 调用），V1 全期账本约 1.94 GiB——**300G 不是 V1 自动逻辑烧掉的**，12/29 20:23 前已用掉 97.5%，剩余部分由 V1 之后约 1.7 GiB 与其他代理/设备消耗（V1 账本不含 V1 未运行时的 Clash Verge 流量）。12-30 20:16 桌面 v1.0.0 启动后所有节点返回 `err code: 403`、查 IP HTTP 502，旧版仍报「找不到包含候选节点的订阅分组 / 无可用节点可切换」。已修 403 识别与提示（见上第 8 条）并重打包 v1.0.1。仍存限制：订阅用量只在刷新订阅成功时更新，用尽后页面可能仍显示 12/29 快照的 7.5 GiB；充值/重置前无法做 V1 真流量端到端复核。详见 `docs/engineering/10_AUDIT_METHOD_AND_CASES.md` 第 8 节。
+- v1.0.1 重打包（2026-12-30 20:28，包含修复 7/8/9）：桌面 `~/Desktop/ClashMimoV1.app`（`CFBundleShortVersionString=1.0.1`、整包 ad-hoc 签名 `codesign --verify --deep --strict` 通过）；DMG `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/ClashMimoV1_1.0.1_aarch64.dmg`（SHA-256 `65ab5a2d7988fd4cc2726d8c0141bb826d8a36185787eeedc1a8ebb3c7bee359`，`hdiutil verify` 通过、只读挂载 App 签名复核通过）；仓库根 `ClashMimoV1.app.zip`（SHA-256 `57aa58783ccba6651a986eb09397da1a8e6c2452bbb175b29e476ef21be955f5`）；已推送 tag/Release `v1.0.1`。
+- 仍未做/未验证：订阅流量充值/重置后的真流量端到端复核；Dock 右键「退出」（与 Cmd+Q 同走 `RunEvent::Exit`，未单独点）；24/48/72h 长测；Apple 开发者签名与公证（按未签名发布，仅整包 ad-hoc 签名）；订阅用量过期快照不会自动变「已用尽」；403 文本匹配依赖当前 provider 文案。
 - 下方为历史记录，与本节冲突处以本节为准（如旧条目里的「点 X 与 Dock 退出都完全退出」「未打包」「TUN 助手尚未安装」「TUN 助手升级未完成」等均已被取代）。
 
 ---

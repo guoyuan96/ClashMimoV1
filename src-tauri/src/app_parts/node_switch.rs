@@ -104,7 +104,33 @@ fn pick_fastest_alive_excluding(shared: &SharedState, exclude: &str) -> Option<(
     }
     Some((name, delay))
 }
+// 节点上游返回 403（如流量用尽/订阅到期）与普通超时区分：继续测速/自动换节点都无意义，而且会把
+// 「流量用尽」误报成「找不到候选节点/节点不通」（2026-12-30 真机：Ghelper 300GiB 用尽，全部节点 403）。
+fn is_quota_exhausted_line(line: &str) -> bool {
+    let l = line.to_lowercase();
+    (l.contains("dial proxy") || l.contains("dial global"))
+        && (l.contains("err code: 403") || l.contains("流量已用尽") || l.contains("流量用尽")
+            || l.contains("订阅已到期") || l.contains("套餐已到期"))
+}
+fn note_quota_exhausted(shared: &SharedState, line: &str) {
+    if !is_quota_exhausted_line(line) { return; }
+    let now = now_ms();
+    let should_log = {
+        let mut st = shared.lock_stats();
+        let prev = st.quota_403_at;
+        st.quota_403_at = now;
+        prev == 0 || now - prev >= 10 * 60 * 1000
+    };
+    if should_log {
+        push_log(shared, "level=warning 节点返回 403：订阅流量可能已用尽或已到期，请到订阅站查看剩余流量/续费（已暂停自动换节点，10 分钟内不重复提示）");
+    }
+}
+fn quota_blocked_recent(shared: &SharedState) -> bool {
+    let t = shared.lock_stats().quota_403_at;
+    t > 0 && now_ms() - t < 10 * 60 * 1000
+}
 fn maybe_switch_on_timeout(shared: &SharedState, line: &str, level: &str) {
+    if is_quota_exhausted_line(line) { note_quota_exhausted(shared, line); return; }
     if !["error", "warning"].contains(&level) { return; }
     let lower = line.to_lowercase();
     if !(lower.contains("dial proxy") || lower.contains("dial global")) { return; }
@@ -115,6 +141,8 @@ fn maybe_switch_on_timeout(shared: &SharedState, line: &str, level: &str) {
 // 注意 root 内核日志直写 core.log 不过 push_log，靠 polling_loop 尾随文件喂进来；
 // 查 IP 失败也直接触发，不等日志。
 fn trigger_node_switch(shared: &SharedState) {
+    // 上游 403（流量用尽/到期）时测速与换节点都无意义，避免每 30 秒全量测速和误导性「无可用节点」
+    if quota_blocked_recent(shared) { return; }
     {
         let mut sh = lock_bg(&shared);
         if sh.stats.node_switching || now_ms() - sh.stats.node_switch_at < 30000 { return; }

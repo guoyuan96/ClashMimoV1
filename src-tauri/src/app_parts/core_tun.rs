@@ -909,6 +909,10 @@ fn verify_current_node_or_switch(shared: &SharedState) -> Result<(), String> {
             }
         }
         if attempt == 3 { break; }
+        if quota_blocked_recent(shared) {
+            push_log(shared, "level=warning 节点返回 403（流量可能已用尽或订阅已到期），停止自动换节点");
+            break;
+        }
         // P1-004：手动选择的节点不能被自动逻辑静默覆盖——真流量不通只提示，不自动换节点改写 state
         let manual = lock_bg(shared).state.get("selectionSource").and_then(|v| v.as_str()) == Some("manual");
         if manual {
@@ -924,6 +928,9 @@ fn verify_current_node_or_switch(shared: &SharedState) -> Result<(), String> {
             Some((name, _)) => { push_log(shared, &format!("level=warning 候选节点 {} 已试过且不通", name)); break; }
             None => break,
         }
+    }
+    if quota_blocked_recent(shared) {
+        return Err("订阅流量可能已用尽或已到期（节点返回 403），请到订阅站查看剩余流量/续费".into());
     }
     Err("当前节点真流量不通且无可用节点可切换".into())
 }
@@ -1096,6 +1103,9 @@ fn tail_core_log_for_dial_timeout(shared: &SharedState) {
         }
     }
 }
+fn same_core_pid_after_ensure(pid_before: u32, pid_after: u32) -> bool {
+    pid_before != 0 && pid_before == pid_after
+}
 fn polling_loop(shared: SharedState) {
     loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -1125,6 +1135,7 @@ fn polling_loop(shared: SharedState) {
                 // 瞬时失败 2→4→8…上限 60 秒；永久失败（找不到内核/配置校验/端口被占/助手不可用）5 分钟再试一次
                 let now = now_ms();
                 if now < next_at { continue; }
+                let pid_before = shared.lock_runtime().core_pid;
                 match ensure_core(&shared) {
                     // 其他流程（启动线程/用户点打开上网）正在或已经拉起内核：start_core 等锁后看到已在运行直接返回。
                     // 这次轮询并没有重启内核，不能谎报「内核已自动重启」（真机 2026-12-29 00:26:25.789 启动 root 内核后
@@ -1135,8 +1146,15 @@ fn polling_loop(shared: SharedState) {
                     }
                     Ok(_) => {
                         { let mut sh = lock_bg(&shared); sh.runtime.restart_fails = 0; sh.runtime.restart_next_at = 0; }
-                        push_log(&shared, "内核不在（常驻模式），自动拉起内核");
-                        push_log(&shared, "内核已自动重启");
+                        let pid_after = shared.lock_runtime().core_pid;
+                        if same_core_pid_after_ensure(pid_before, pid_after) {
+                            // ensure_core 成功但 pid 未变：启动线程已拉起同一内核，这次不是重启（2026-12-30 真机
+                            // 20:16:42.332 记录 pid=37135 后 0.14s 又误报「自动拉起/自动重启」）
+                            push_log(&shared, "内核已由其他启动流程拉起，确认运行中");
+                        } else {
+                            push_log(&shared, "内核不在（常驻模式），自动拉起内核");
+                            push_log(&shared, "内核已自动重启");
+                        }
                     }
                     Err(e) => {
                         let mut sh = lock_bg(&shared);
