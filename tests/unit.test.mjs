@@ -290,7 +290,9 @@ test('开系统代理立即生效+异步验节点真通，防开关延迟', () =
   assert.match(rs, /pick_fastest_alive_excluding\(&shared2, &cur\)/)
 })
 
-test('proxy IP: resident core queryable, failure visible + retry (not blank forever)',()=>{const vue=vueAll();assert.match(vue,/!coreRunning\.value && !running\.value && !tun\.value/);assert.doesNotMatch(vue,/系统代理\/TUN 未开，内核未运行，不查代理 IP/);assert.match(vue,/ipError\.value='查询失败：'/);assert.match(vue,/ipRetryAt=Date\.now\(\)\+15000/);assert.match(vue,/!ipInfo\.value\?\.ip && coreRunning\.value/);assert.match(vue,/p-ip-error/)});
+test('proxy IP: resident core queryable, failure visible + retry (not blank forever), stale old result marked',()=>{const vue=vueAll();assert.match(vue,/!coreRunning\.value && !running\.value && !tun\.value/);assert.doesNotMatch(vue,/系统代理\/TUN 未开，内核未运行，不查代理 IP/);assert.match(vue,/ipError\.value='查询失败：'/);assert.match(vue,/ipRetryAt=Date\.now\(\)\+15000/);assert.match(vue,/\(\!ipInfo\.value\?\.ip \|\| ipInfoStale\.value\) && coreRunning\.value/);assert.match(vue,/p-ip-error/);
+  // 2026-12-31 v1.0.3：有旧 IP 时失败/切节点/过期缓存要标「旧结果」，并允许 15 秒后自动重试（旧写法 ipInfo 存在就 return/不再重试）
+  assert.match(vue,/ipInfoStale = ref\(false\)/);assert.match(vue,/ipInfoNode !== node/);assert.match(vue,/ipInfo\.value\?\.ip && \!ipError\.value && \!ipInfoStale\.value && lastIpQueriedNode === currentNode\.value/);assert.match(vue,/ipInfo\.value\?\.ip\) \{ ipInfoStale\.value=true; ipError\.value='查询失败：'/);assert.match(vue,/IP_CACHE_FRESH_MS/);assert.match(vue,/ip-stale-tag/);assert.match(vue,/更新于 \{\{ ipInfoAt \}\}/)});
 test('CV逐行对照: 助手已装恒root常驻，TUN开关不换内核；助手v2认领/停残留', () => {
   const rs = read('../src-tauri/src/app.rs')
   // CV lifecycle startup_decision: Service Ready => Service（与TUN无关）
@@ -904,13 +906,13 @@ test('identity isolated as ClashMimoV1, data dir VueClashMimoV1', () => {
   const pkg = JSON.parse(read('../package.json'))
   const conf = JSON.parse(read('../src-tauri/tauri.conf.json'))
   const rs = read('../src-tauri/src/app_parts/base.rs')
-  assert.equal(pkg.version, '1.0.2')
+  assert.equal(pkg.version, '1.0.3')
   assert.equal(pkg.name, 'clash-mimo-v1')
   assert.equal(conf.productName, 'ClashMimoV1')
   assert.equal(conf.app.windows[0].title, 'ClashMimoV1')
   assert.match(read('../src-tauri/Cargo.toml'), /^name = "clash-mimo-v1"$/m)
   assert.match(read('../index.html'), /<title>ClashMimoV1<\/title>/)
-  assert.equal(conf.version, '1.0.2')
+  assert.equal(conf.version, '1.0.3')
   assert.equal(conf.identifier, 'com.guoyuan.vueclashmimo.gptv1')
   assert.match(rs, /join\("VueClashMimoV1"\)/)
   assert.match(rs, /const MIXED_PORT: u16 = 47617/)

@@ -32,7 +32,7 @@
 </div>
 <div class="page-body">
 
-<PageErrorBoundary v-if="page==='home'" page-key="home"><HomePage v-model:auto-menu-open="autoMenuOpen" :running="running" :state-health="stateHealth" :switching="switching" :core-uptime="coreUptime" :busy="busy" :proxy-busy="proxyBusy" :tun-busy="tunBusy" :test-current-node="testCurrentNode" :tun="tun" :flag-text="flagText" :current-node="currentNode" :display-node="displayNode" :clean-node-name="cleanNodeName" :testing="testing" :delay-class="delayClass" :delay-ms="delayMs" :node-detail="nodeDetail" :node-types="nodeTypes" :auto-select-nodes="autoSelectNodes" :pick-auto-node="pickAutoNode" :node-label="nodeLabel" :delays="delays" :home-fastest-nodes="homeFastestNodes" :ip-loading="ipLoading" :load-ip-info="loadIpInfo" :copy-text="copyText" :ip-info="ipInfo" :ip-error="ipError" :ip-place-cn="ipPlaceCn" :toggle="toggle" :toggle-tun="toggleTun" :toggle-error="toggleError" :proxy-other="proxyOther" :active-service="activeService" :proxy-owner="proxyOwner" :proxy-state="proxyState" :proxy-error="proxyError" :external-released="externalReleased" :manual-required="manualRequired" :mode-tiles="modeTiles" :mode="mode" :set-mode="setMode" :core-running="coreRunning" :version="version" :rules-info="rulesInfo" :open-kernel-config="openKernelConfig"/></PageErrorBoundary>
+<PageErrorBoundary v-if="page==='home'" page-key="home"><HomePage v-model:auto-menu-open="autoMenuOpen" :running="running" :state-health="stateHealth" :switching="switching" :core-uptime="coreUptime" :busy="busy" :proxy-busy="proxyBusy" :tun-busy="tunBusy" :test-current-node="testCurrentNode" :tun="tun" :flag-text="flagText" :current-node="currentNode" :display-node="displayNode" :clean-node-name="cleanNodeName" :testing="testing" :delay-class="delayClass" :delay-ms="delayMs" :node-detail="nodeDetail" :node-types="nodeTypes" :auto-select-nodes="autoSelectNodes" :pick-auto-node="pickAutoNode" :node-label="nodeLabel" :delays="delays" :home-fastest-nodes="homeFastestNodes" :ip-loading="ipLoading" :load-ip-info="loadIpInfo" :copy-text="copyText" :ip-info="ipInfo" :ip-error="ipError" :ip-info-stale="ipInfoStale" :ip-info-at="ipInfoAt" :ip-place-cn="ipPlaceCn" :toggle="toggle" :toggle-tun="toggleTun" :toggle-error="toggleError" :proxy-other="proxyOther" :active-service="activeService" :proxy-owner="proxyOwner" :proxy-state="proxyState" :proxy-error="proxyError" :external-released="externalReleased" :manual-required="manualRequired" :mode-tiles="modeTiles" :mode="mode" :set-mode="setMode" :core-running="coreRunning" :version="version" :rules-info="rulesInfo" :open-kernel-config="openKernelConfig"/></PageErrorBoundary>
 
 <div class="card" v-if="false">
           <div class="card-head"><span class="icon-box green"><Icon name="wifi"/></span><h2>Wi-Fi 硬件</h2>
@@ -147,11 +147,11 @@ const eth = computed(() => ethernet.value[0] || null)
 const subAutoUpdateHours = ref(24)
 async function saveSubAuto(){ if(stateHealth.value!=='ready') return; try { await call('settings',{subAutoUpdateHours:subAutoUpdateHours.value}); msg.value = subAutoUpdateHours.value ? `订阅自动更新已设为每 ${subAutoUpdateHours.value} 小时` : '订阅自动更新已关闭' } catch { await refresh().catch(()=>{}) } }
 const port = ref(47617), autostart = ref(false), tun = ref(false), version = ref(''), delayMs = ref(0), forcedApps = ref([])
-const ipInfo = ref(null), ipInfoAt = ref(''), ipLoading = ref(false), ipError = ref(''), copiedProto = ref('')
+const ipInfo = ref(null), ipInfoAt = ref(''), ipLoading = ref(false), ipError = ref(''), ipInfoStale = ref(false), copiedProto = ref('')
 // 代理 IP 只显示 IPv4（强制 IPv4 查询，不要 IPv6）+ 英文城市国家 + 中文翻译 + 服务商（不显示时区/本地IP）
 const PLACE_CN = {'Los Angeles':'洛杉矶','San Jose':'圣何塞','San Francisco':'旧金山','Seattle':'西雅图','New York':'纽约','Chicago':'芝加哥','Dallas':'达拉斯','Phoenix':'凤凰城','Denver':'丹佛','Miami':'迈阿密','Atlanta':'亚特兰大','Houston':'休斯敦','Portland':'波特兰','Las Vegas':'拉斯维加斯','Salt Lake City':'盐湖城','Kansas City':'堪萨斯城','Ashburn':'阿什本','Toronto':'多伦多','Vancouver':'温哥华','London':'伦敦','Frankfurt':'法兰克福','Amsterdam':'阿姆斯特丹','Paris':'巴黎','Tokyo':'东京','Osaka':'大阪','Singapore':'新加坡','Hong Kong':'香港','Taipei':'台北','Seoul':'首尔','Sydney':'悉尼','Mumbai':'孟买','Bangkok':'曼谷','Kuala Lumpur':'吉隆坡','Jakarta':'雅加达','Manila':'马尼拉','Hanoi':'河内','Ho Chi Minh City':'胡志明市','United States':'美国','Canada':'加拿大','United Kingdom':'英国','Germany':'德国','Netherlands':'荷兰','France':'法国','Japan':'日本','South Korea':'韩国','Korea':'韩国','Australia':'澳大利亚','India':'印度','Thailand':'泰国','Malaysia':'马来西亚','Indonesia':'印度尼西亚','Philippines':'菲律宾','Vietnam':'越南','Taiwan':'台湾','China':'中国'}
 const ipPlaceCn = computed(() => [PLACE_CN[ipInfo.value?.city], PLACE_CN[ipInfo.value?.country]].filter(Boolean).join('，'))
-let ipSeq = 0, lastNodeForIp = '', lastIpQueriedNode = '', ipRetryAt = 0, nodeTypes = ref({}), rulesInfo = ref(null), newRule = ref(''), logList = ref([]), logCounts = ref({}), logFilter = ref('all'), logLevel = ref('warning')
+let ipSeq = 0, lastNodeForIp = '', lastIpQueriedNode = '', ipInfoNode = '', ipRetryAt = 0, nodeTypes = ref({}), rulesInfo = ref(null), newRule = ref(''), logList = ref([]), logCounts = ref({}), logFilter = ref('all'), logLevel = ref('warning')
 // 代理IP缓存（节点+结果）存 localStorage：热更新重挂载时同节点直接恢复显示，不再查一遍（多次热更新连着查看起来像定时刷新）
 let ipCache = null; try { ipCache = JSON.parse(localStorage.getItem('vueclashmimo-gptv1-ip-cache') || 'null') } catch {}
 const editor=ref(''),editorText=ref(''),editorMax=ref(false),editorSubId=ref(null)
@@ -318,12 +318,18 @@ const fmtTypes = t => Object.entries(t || {}).sort((a,b)=>b[1]-a[1]).map(([k,v])
 async function loadSubUrls(){ const m={...subUrls.value}; await Promise.all(subs.value.map(async x=>{ try{ m[x.id]=await apiInvoke('get-sub-url',x.id)||'' }catch{ m[x.id]='' } })); subUrls.value=m }
 // get-* 是读数据（config/订阅原文/链接），返回值绝不能当提示文字打到页面上
 async function call(ch, arg) { try { const r = await apiInvoke(ch, arg); if (err.value) err.value=''; if (typeof r === 'string' && !ch.startsWith('get-') && ch !== 'toggle' && ch !== 'tun') msg.value = r; return r } catch(e) { const m = e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); if (err.value !== m) err.value = m; throw e } } // 系统代理/TUN 开关不弹任何提示，开关状态本身就是反馈；真出错仍走 err 红字
-async function loadIpInfo(manual) { if (!coreRunning.value && !running.value && !tun.value) { if (manual) { ipError.value='内核未运行，查不了代理 IP'; err.value=ipError.value } return } if (!subs.value.length) { ipInfo.value=null; ipError.value='没有订阅，先导入订阅'; return }
-  // 只在切换节点时更新：同节点已查过/正在查就不重复查（挂载时 doRefresh 与 onMounted、切换时 refresh 与 seamlessSwitch 会各调一次，原来每次都真查两遍）；手动点刷新才强制重查
-  if (!manual && (ipLoading.value || (ipInfo.value && lastIpQueriedNode === currentNode.value))) return
+const IP_CACHE_FRESH_MS = 5 * 60 * 1000
+const ipErrText = e => String(e?.message||e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+async function loadIpInfo(manual) {
+  if (!coreRunning.value && !running.value && !tun.value) { if (manual) { ipError.value='内核未运行，查不了代理 IP'; if (ipInfo.value?.ip) ipInfoStale.value=true; err.value=ipError.value } return }
+  if (!subs.value.length) { ipInfo.value=null; ipInfoStale.value=false; ipError.value='没有订阅，先导入订阅'; return }
+  // 只在切换节点时更新：同节点且结果新鲜（无错误/未标旧）就不重复查（挂载时 doRefresh 与 onMounted、切换时 refresh 与 seamlessSwitch 会各调一次，原来每次都真查两遍）；手动点刷新才强制重查；失败（15 秒后）允许自动重试，不能因为旧结果还在就永远不再查
+  if (!manual && (ipLoading.value || (ipInfo.value?.ip && !ipError.value && !ipInfoStale.value && lastIpQueriedNode === currentNode.value))) return
   const node = currentNode.value; lastIpQueriedNode = node; const seq=++ipSeq; ipLoading.value=true
-  try { const r=await apiInvoke('proxy-info'); if(seq!==ipSeq) return; if(r && r.ok===false) throw new Error(r.err||'查询失败'); ipInfo.value=r; ipError.value=''; ipRetryAt=0; ipInfoAt.value=new Date().toLocaleTimeString(); ipCache = { node, info: r }; try { localStorage.setItem('vueclashmimo-gptv1-ip-cache', JSON.stringify(ipCache)) } catch {} }
-  catch(e){ if(seq===ipSeq) { ipError.value='查询失败：'+String(e?.message||e).replace(/^Error invoking remote method '[^']+': (Error: )?/,'')+'（当前节点可能连不通，15 秒后自动重试，也可点刷新）'; ipRetryAt=Date.now()+15000 } /* 失败原因显示在 IP 卡里，不弹框；保留上次结果，15 秒后自动重试，不再一直空白 */ }
+  // 已切到新节点但旧 IP 还挂着：先标「旧结果，可能已失效」，不冒充当新节点出口，查成功再清
+  if (ipInfo.value?.ip && ipInfoNode && ipInfoNode !== node) { ipInfoStale.value = true; ipError.value='节点已切换，正在确认新出口 IP…' }
+  try { const r=await apiInvoke('proxy-info'); if(seq!==ipSeq) return; if(r && r.ok===false) throw new Error(r.err||'查询失败'); ipInfo.value=r; ipInfoNode=node; ipInfoStale.value=false; ipError.value=''; ipRetryAt=0; const ts=Date.now(); ipInfoAt.value=new Date(ts).toLocaleTimeString(); ipCache = { node, info: r, ts }; try { localStorage.setItem('vueclashmimo-gptv1-ip-cache', JSON.stringify(ipCache)) } catch {} }
+  catch(e){ if(seq===ipSeq) { const why=ipErrText(e); if (ipInfo.value?.ip) { ipInfoStale.value=true; ipError.value='查询失败：'+why+'（上方为上次成功结果，可能已失效；15 秒后自动重试，也可点刷新）' } else { ipInfoStale.value=false; ipError.value='查询失败：'+why+'（当前节点可能连不通，15 秒后自动重试，也可点刷新）' } ipRetryAt=Date.now()+15000 } /* 失败原因显示在 IP 卡里，不弹框；保留上次结果但标旧，15 秒后自动重试，不再一直空白 */ }
   finally{ if(seq===ipSeq) ipLoading.value=false } }
 async function loadRules() { try { rulesInfo.value = await apiInvoke('rules-info') } catch (e) { console.warn('规则读取失败', e); if (page.value === 'rules') err.value = '规则读取失败：' + String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') } }
 async function addRule() { try { await call('add-rule', newRule.value); newRule.value=''; await loadRules() } catch {} }
@@ -395,14 +401,14 @@ async function doRefresh() {
   for (const x of Object.values(p.proxies||{})) { const h=x.history||[]; const d = h.length ? h[h.length-1].delay : 0; if (h.length && nextDelays[x.name] !== d) { nextDelays[x.name] = d; delaysChanged = true } } // history 只作延迟显示参考；隐藏必须代理/TUN 开+本轮测过，历史 Timeout 不直接隐藏
   if (delaysChanged) delays.value = nextDelays
   if (currentNode.value && currentNode.value !== lastNodeForIp) { lastNodeForIp = currentNode.value
-    if (!ipInfo.value && ipCache?.node === currentNode.value && ipCache.info?.ip) { ipInfo.value = ipCache.info; lastIpQueriedNode = currentNode.value } // 热更新重挂载同节点恢复缓存，不查
+    if (!ipInfo.value && ipCache?.node === currentNode.value && ipCache.info?.ip) { ipInfo.value = ipCache.info; ipInfoNode = currentNode.value; lastIpQueriedNode = currentNode.value; const ts = Number(ipCache.ts || 0); ipInfoAt.value = ts ? new Date(ts).toLocaleTimeString() : ''; if (!ts || Date.now() - ts > IP_CACHE_FRESH_MS) { ipInfoStale.value = true; loadIpInfo() } } // 热更新重挂载同节点且缓存新鲜才直接显示不查；跨启动/超过 5 分钟的旧缓存先标「旧结果」再后台重查，不冒充当次结果
     else loadIpInfo() } // 节点真变了才查，保留旧 IP 显示直到新结果回来，不闪空白/断开；无定时查询
   const hist = p.proxies?.[currentNode.value]?.history || []
   delayMs.value = delays.value[currentNode.value] || hist[hist.length - 1]?.delay || 0
   if (currentNode.value !== lastDetailNode) { lastDetailNode = currentNode.value; loadNodeDetail() } // 节点没变不每 3 秒查详情（主进程要翻订阅原文）
   }
   // state 不可用时，节点数据仍可独立刷新；但禁止依赖未知运行状态自动切换或启动测速。
-  if (stateHealth.value === 'ready' && !ipInfo.value?.ip && coreRunning.value && subs.value.length && !ipLoading.value && Date.now() >= ipRetryAt) loadIpInfo()
+  if (stateHealth.value === 'ready' && (!ipInfo.value?.ip || ipInfoStale.value) && coreRunning.value && subs.value.length && !ipLoading.value && Date.now() >= ipRetryAt) loadIpInfo()
   if (stateHealth.value === 'ready') maybeAutoSwitch() // 延迟数据更新后才判定：美国 ≤300 不动、>300/连不通才换、香港兜底
   flushAutoTest() // 刚开代理/TUN：自动测全部节点（busy 时等开关操作结束再测，见 toggle/toggleTun）
 }

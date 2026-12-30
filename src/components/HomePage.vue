@@ -60,8 +60,9 @@
             <div class="p-card-head"><span class="p-head-icon"><Icon name="globe"/></span><h2>代理 IP</h2><span class="p-head-spacer"></span><button class="p-link" :disabled="ipLoading" title="经当前节点重新查询代理 IP" @click="loadIpInfo(true)"><svg v-if="ipLoading" class="refresh-icon spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><svg v-else class="refresh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> {{ ipLoading ? '查询中…' : '刷新' }}</button><button class="p-copy" title="复制" @click="copyText(ipInfo?.ip || '')"><Icon name="copy"/></button></div>
             <div class="p-exit-row">
               <div class="p-exit-info">
-                <div class="p-exit-ip node-swap" :key="ipInfo?.ip || ''">{{ ipInfo?.ip || (ipLoading ? '查询中…' : '') }}<i v-if="ipInfo?.ip">IPv4</i></div>
-                <div v-if="!ipInfo?.ip && ipError" class="p-ip-error">{{ ipError }}</div>
+                <div class="p-exit-ip node-swap" :class="{ stale: ipInfo?.ip && ipInfoStale }" :key="ipInfo?.ip || ''">{{ ipInfo?.ip || (ipLoading ? '查询中…' : '') }}<i v-if="ipInfo?.ip">IPv4</i><i v-if="ipInfo?.ip && ipInfoStale" class="ip-stale-tag">{{ ipLoading ? '重新查询中' : '旧结果' }}</i></div>
+                <div v-if="ipInfo?.ip && ipInfoAt" class="p-ip-at">更新于 {{ ipInfoAt }}</div>
+                <div v-if="ipError" class="p-ip-error">{{ ipError }}</div>
                 <div>{{ [ipInfo?.city, ipInfo?.country].filter(Boolean).join(', ') }}</div>
                 <div v-if="ipPlaceCn">{{ ipPlaceCn }}</div>
                 <div v-if="ipInfo?.provider" class="p-provider">服务商：{{ ipInfo.provider }}</div>
@@ -98,7 +99,7 @@
 <script setup>
 import { computed } from 'vue'
 import Icon from './Icon.vue'
-const props = defineProps(['running', 'stateHealth', 'switching', 'coreUptime', 'busy', 'proxyBusy', 'tunBusy', 'testCurrentNode', 'tun', 'flagText', 'currentNode', 'displayNode', 'cleanNodeName', 'testing', 'delayClass', 'delayMs', 'nodeDetail', 'nodeTypes', 'autoSelectNodes', 'pickAutoNode', 'nodeLabel', 'delays', 'homeFastestNodes', 'ipLoading', 'loadIpInfo', 'copyText', 'ipInfo', 'ipError', 'ipPlaceCn', 'toggle', 'toggleTun', 'toggleError', 'proxyOther', 'activeService', 'proxyOwner', 'proxyState', 'proxyError', 'externalReleased', 'manualRequired', 'modeTiles', 'mode', 'setMode', 'coreRunning', 'version', 'rulesInfo', 'openKernelConfig'])
+const props = defineProps(['running', 'stateHealth', 'switching', 'coreUptime', 'busy', 'proxyBusy', 'tunBusy', 'testCurrentNode', 'tun', 'flagText', 'currentNode', 'displayNode', 'cleanNodeName', 'testing', 'delayClass', 'delayMs', 'nodeDetail', 'nodeTypes', 'autoSelectNodes', 'pickAutoNode', 'nodeLabel', 'delays', 'homeFastestNodes', 'ipLoading', 'loadIpInfo', 'copyText', 'ipInfo', 'ipError', 'ipInfoStale', 'ipInfoAt', 'ipPlaceCn', 'toggle', 'toggleTun', 'toggleError', 'proxyOther', 'activeService', 'proxyOwner', 'proxyState', 'proxyError', 'externalReleased', 'manualRequired', 'modeTiles', 'mode', 'setMode', 'coreRunning', 'version', 'rulesInfo', 'openKernelConfig'])
 // 只展示后端下发的状态文案，不在前端判断代理所有权/互斥
 const proxyOwnerText = computed(() => ({ ours: '本软件', off: '未启用', other: (props.proxyOther || '其他代理软件'), unknown: '未知（无法识别主用服务）' }[props.proxyOwner] || '未知'))
 const proxyStateText = computed(() => ({ off: '已关闭', starting: '启动中', active: '已接管', yielded: '已让出', failed: '失败' }[props.proxyState] || '未知'))

@@ -287,3 +287,23 @@ cd ~/Desktop/ClashMimoV1 && cargo test --offline --manifest-path src-tauri/Cargo
 **真机验证（21:11–21:12，桌面 v1.0.2）**：刷新订阅后 `state.json` 写入 `quotaExhausted=true`、界面红字「订阅流量已用尽或已到期：已用 300.50 GB / 总量 300.00 GB；已暂停自动换节点，请到订阅站续费/重置流量」；查 IP 失败日志变为「查代理IP失败：HTTP 502（订阅流量可能已用尽或已到期…）（已暂停自动换节点）」，不再出现「已触发自动换节点」与「节点超时且无可用节点」；Cmd+Q 退出清理正常，事务 40 条全 committed。Rust 75/0/1、Node 93/0。
 
 **审计清单再补一条**：对「订阅数据形状变化」也要建模——占位节点、空节点列表、节点指向回环地址（127.0.0.1:1）都可能是服务商的状态表达，而不是普通节点。
+
+### 8.5 v1.0.3 续修（2026-12-31 01:28）：查 IP 失败后旧 IP 冒充当次结果
+
+**现象**：v1.0.2 首页「代理 IP」卡片在查询失败时，只要之前成功查到过 IP，仍然显示旧 IP；`ipError` 虽然有值，但模板 `v-if="!ipInfo?.ip && ipError"` 只在没有 IP 时渲染，用户看不到失败原因，也分不清旧 IP 是否属于当前节点。
+
+**代码比对找到的三个漏洞（为什么旧写法不行）**：
+
+| 位置 | 旧写法 | 为什么不行 | 新写法 |
+|---|---|---|---|
+| `App.vue::loadIpInfo` 守卫 | `if (!manual && (ipLoading \|\| (ipInfo && lastIpQueriedNode === currentNode))) return` | 失败后 `ipInfo` 与 `lastIpQueriedNode` 都还在，自动重试即使被调用也直接 return，「15 秒后自动重试」成了空话 | 只在「同节点 + 有 IP + 无错误 + 未标旧」时跳过；失败/标旧后允许重试 |
+| `App.vue::doRefresh` 重试条件 | `!ipInfo?.ip && coreRunning && …` | 有旧 IP 就永远不满足重试条件，失败一次后卡片永久停在旧值 | `(!ipInfo?.ip \|\| ipInfoStale) && …`，失败 15 秒后照常重查 |
+| localStorage 缓存 | `{node, info}` 无时间戳；同节点恢复后不查询 | 跨启动恢复的是上次会话（甚至几小时前）的 IP，不标旧也不重查 | 存 `{node, info, ts}`；5 分钟内同节点才直接显示，旧缓存先标 `ipInfoStale=true` 再后台重查 |
+
+**改动**：`App.vue` 新增 `ipInfoStale` / `ipInfoNode` / `IP_CACHE_FRESH_MS` / `ipErrText`；切到新节点而旧 IP 还挂着时先置旧并提示「节点已切换，正在确认新出口 IP…」，成功后清除；失败时保留旧 IP 但置 `ipInfoStale=true`，文案加「（上方为上次成功结果，可能已失效；15 秒后自动重试，也可点刷新）」；`HomePage.vue` 旧结果 IP 置灰 + 琥珀色「旧结果 / 重新查询中」徽标 + 「更新于 HH:MM:SS」；错误行改为 `v-if="ipError"` 与旧结果同屏；`app.css` 新增 `.p-exit-ip.stale` / `.ip-stale-tag` / `.p-ip-at`。
+
+**真机验证（v1.0.3，01:23–01:27，桌面 App，订阅仍为 300G 用尽态）**：启动后旧缓存恢复的 `107.167.18.116` 置灰显示「旧结果」，下方红色「查询失败：HTTP 502（订阅流量可能已用尽或已到期：请到订阅站查看剩余流量/续费）（上方为上次成功结果，可能已失效；15 秒后自动重试，也可点刷新）」（截图核对）；`core.log` 01:23:30 失败后 01:23:51 再次出现「查代理IP失败」，证明确有旧 IP 时 15 秒自动重试恢复生效；期间无「已触发自动换节点」「节点超时且无可用节点」；SIGTERM 退出清理链完整（终端注入已清、内核 shutdown、三端口关闭、系统代理保持 0）。Dock 右键菜单截图确认含「选项 / 显示所有窗口 / 隐藏 / 退出」四项；实际点击受自动化权限限制（`osascript` -10004，视觉代理误点已停）未能单独触发——不过 Dock「退出」与 Cmd+Q 同为 NSApp `terminate:` → `RunEvent::Exit` → `cleanup`，该链路 v1.0.0/v1.0.2 已多轮日志验证，v1.0.3 未改退出代码。
+
+**测试与发布**：Rust 75 passed / 0 failed / 1 ignored；Node 93 pass / 0 fail（proxy IP 契约补充 `ipInfoStale`/`ipInfoNode`/`IP_CACHE_FRESH_MS`/旧结果分支/「更新于」断言，版本断言 1.0.3）。DMG `ClashMimoV1_1.0.3_aarch64.dmg` SHA-256 `e677466c27594a2bdc124755a0ca95f178e99dbfa7f47cb651e9389d9ba12b42`；`ClashMimoV1.app.zip` SHA-256 `6da9895060a238b8b970db5184c5b2531c0ba5a5a904dff1ce7bcdbabdfdb8d2`；已发布 tag/Release `v1.0.3`。
+
+**仍未覆盖**：充值/重置后的端到端真流量复核；24/48/72h 长测；订阅用量快照只在刷新成功时更新；占位名/到期识别依赖常见文案；Apple 签名+公证（用户决定暂不做）。

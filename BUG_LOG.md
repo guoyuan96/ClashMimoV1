@@ -1,3 +1,19 @@
+## 2026-12-31 01:28 续修：查 IP 失败后旧 IP 冒充当次结果（标「旧结果」+ 恢复自动重试）；Dock 退出路径核对，v1.0.3
+
+标签：#查IP #旧IP #旧结果 #自动重试 #ip缓存 #Dock退出 #v1.0.3
+
+- 现场与根因（v1.0.2 未验项）：查 IP 失败后 `ipError` 有值，但首页模板 `v-if="!ipInfo?.ip && ipError"` 只在没有旧 IP 时显示错误，卡片仍把上次成功的 IP 当当前结果；且有三处让旧 IP 永远不刷新：① `loadIpInfo` 的守卫 `ipInfo.value && lastIpQueriedNode === currentNode` 在失败后仍成立，自动重试即使触发也直接 return；② `doRefresh` 的重试条件 `!ipInfo?.ip` 决定了有旧 IP 就永远不自动重试，失败文案却写着「15 秒后自动重试」；③ localStorage 缓存 `{node, info}` 无时间戳，跨启动恢复到同节点旧 IP 后既不重新查询也不标旧。
+- 修复（`src/App.vue` / `src/components/HomePage.vue` / `src/styles/app.css`）：
+  - 新增 `ipInfoStale`（是否旧结果）、`ipInfoNode`（当前显示的 IP 属于哪个节点）、`IP_CACHE_FRESH_MS=5 分钟`、`ipErrText`。
+  - `loadIpInfo` 跳过条件改为「同节点 + 有 IP + 无错误 + 未标旧」才跳过；切到新节点而旧 IP 还挂着时先标旧并提示「节点已切换，正在确认新出口 IP…」，成功后再清；失败时有旧 IP 则保留并置 `ipInfoStale=true`，提示「查询失败：…（上方为上次成功结果，可能已失效；15 秒后自动重试，也可点刷新）」；内核未运行手动刷新也标旧；缓存写入改为 `{node, info, ts}`。
+  - 缓存恢复：同节点且 `ts` 在 5 分钟内才直接显示不查（保留热更新重挂载不闪不重复查）；无 `ts` 或超过 5 分钟的先标「旧结果」再后台重查。
+  - `doRefresh` 重试条件改为 `(!ipInfo?.ip || ipInfoStale)`，请求失败 15 秒后自动重试在「有旧 IP」时也生效。
+  - 首页 IP 卡片：旧结果时 IP 置灰 + 琥珀色「旧结果 / 重新查询中」徽标，新增「更新于 HH:MM:SS」行；错误行不再只在无 IP 时显示（`v-if="ipError"`），有旧 IP 时错误与旧结果同屏可见。
+- 真机验证（v1.0.3，01:23–01:27，桌面包 pid 90074/内核 90228，订阅仍为 300G 用尽态）：启动后旧缓存（无 ts）恢复出的 `107.167.18.116` 置灰并显示「旧结果」+ 红色「查询失败：HTTP 502（订阅流量可能已用尽或已到期：请到订阅站查看剩余流量/续费）（上方为上次成功结果，可能已失效；15 秒后自动重试，也可点刷新）」（截图核对）；`core.log` 01:23:30 失败后 01:23:51（约 15 秒后的刷新周期）再次「查代理IP失败」，证明有旧 IP 时 15 秒自动重试已恢复；全程无「已触发自动换节点」/「节点超时且无可用节点」；SIGTERM 退出清理链完整、三端口全关、系统代理保持 0。Dock 右键菜单经截图确认含「退出」（选项/显示所有窗口/隐藏/退出）；实际点击被自动化权限限制未单独触发（`osascript` -10004、视觉代理误点已停），该项与 Cmd+Q 同为 NSApp terminate → `RunEvent::Exit` → cleanup（v1.0.0/v1.0.2 已日志验证多轮），v1.0.3 未改退出代码。
+- 单测：`tests/unit.test.mjs` proxy IP 契约新增 `ipInfoStale`/`ipInfoNode`/`IP_CACHE_FRESH_MS`/旧结果分支/「更新于」断言，版本断言 1.0.3；Rust 75 passed / 0 failed / 1 ignored；Node 93 pass / 0 fail。
+- v1.0.3 打包发布：版本升 `1.0.3`；`tauri build --bundles app` 成功；桌面 `~/Desktop/ClashMimoV1.app` 替换为 1.0.3（ad-hoc 整包重签通过）；DMG `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/ClashMimoV1_1.0.3_aarch64.dmg`（SHA-256 `e677466c27594a2bdc124755a0ca95f178e99dbfa7f47cb651e9389d9ba12b42`，`hdiutil verify`、只读挂载 App 签名/版本 1.0.3 复核通过）；`ClashMimoV1.app.zip`（SHA-256 `6da9895060a238b8b970db5184c5b2531c0ba5a5a904dff1ce7bcdbabdfdb8d2`，解压后签名/版本复核通过）；tag/Release `v1.0.3`。
+- 仍存：订阅用量快照只在刷新成功时更新；占位名/到期识别依赖常见文案（`used>=total` 不依赖）；订阅充值/重置前无法做端到端真流量复核；24/48/72h 长测未做；签名+公证按用户要求暂不做。
+
 ## 2026-12-30 21:15 真机二次复盘：v1.0.1 仍漏检配额用尽（真实信号是占位节点 + 用量头），v1.0.2 修复
 
 标签：#配额耗尽 #占位节点 #流量已用完 #用量头 #真机实测 #v1.0.2 #自动换节点 #订阅刷新
@@ -629,6 +645,7 @@
 - 构建缓存清理：测试/构建完成后按用户要求删除 `src-tauri/target`、`node_modules`、`dist`、`renderer-dist`、`src-tauri/gen` 等编译/缓存产物，仅保留源码（部署的 `~/Desktop/VueClashMimoV2.app` 与数据目录热更新文件不受影响）。
 
 ## 更新日志
+- 2026-12-31 01:28 v1.0.3：查 IP 失败/切节点/过期缓存不再把旧 IP 冒充当次结果——旧 IP 置灰标「旧结果」+ 更新时间行 + 错误同屏显示，并修复「有旧 IP 时 15 秒自动重试被守卫拦住」的 bug；真机用 300G 用尽订阅验证（失败后约 15 秒自动重试、无自动换节点、SIGTERM 清理链完整），Dock 右键菜单「退出」项截图确认（点击自动化受限，与 Cmd+Q 同走 RunEvent::Exit）；Rust 75/0/1、Node 93/0，重打包 DMG/zip 并发布 v1.0.3。
 - 2026-12-30 21:15 v1.0.2：按真实服务商信号识别配额用尽（占位节点名/用量头 remaining=0/到期/403），订阅卡片红字提示、持续暂停自动换节点；修复 v1.0.1 只认 403 文本的漏检；真机用当前「流量已用完」订阅实测通过（Rust 75/0/1、Node 93/0），重打包 DMG/zip 并发布 v1.0.2。
 - 2026-12-30 20:50 300G 流量用尽复盘：查清状态快照 292.5/300 GiB 已用、V1 自身账本约 1.94 GiB；新增节点 403（流量用尽/到期）识别与 10 分钟节流、暂停自动换节点、查 IP/验证文案提示（`StatsDomain.quota_403_at`、`is_quota_exhausted_line` 等）；修复启动日志误报自动重启（pid 前后比较）；新增单测；版本升 1.0.1 并重新打包 `.app`/DMG、更新桌面 App 与 GitHub Release v1.0.1；Rust 74/0/1、Node 93/0。
 - 2026-12-30 20:30 关闭 Clash Verge 后接管测试：系统代理写入/事务/关闭/退出清理通过，端到端真流量因 39 个订阅节点全 503/504 未通过；修复自动切节点候选漏 `COMPATIBLE` 等内置伪节点（`is_builtin_proxy_name` + 单测），Rust 73/0/1、Node 93/0；新增 `docs/engineering/10_AUDIT_METHOD_AND_CASES.md` 审计方法报告；README 同步（未重新打包）。
