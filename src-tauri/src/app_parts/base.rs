@@ -260,6 +260,12 @@ fn is_us_node(name: &str) -> bool {
         .iter().any(|k| bare.contains(k))
         || bare.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "US")
 }
+/// Mihomo 内置伪节点/策略别名：不是真实出口，不能作为自动切换候选，
+/// 也不能参与测速排序。真机 2026-12-30：真实节点全 503 时 COMPATIBLE 测速 78ms，
+/// 被旧过滤漏放后误当选，随后报「找不到包含候选节点的订阅分组」。
+fn is_builtin_proxy_name(name: &str) -> bool {
+    matches!(name, "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "PASS-RULE" | "COMPATIBLE" | "GLOBAL" | "PROXY")
+}
 fn is_hk_node(name: &str) -> bool {
     name.contains("香港") || name.contains("Hong Kong") || name.contains("🇭🇰")
         || name.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.eq_ignore_ascii_case("HK"))

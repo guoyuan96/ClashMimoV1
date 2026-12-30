@@ -1,4 +1,4 @@
-# ClashMimoV1 当前状态（2026-12-30 真机验收通过，以此为准）
+# ClashMimoV1 当前状态（2026-12-30 真机验收 + 关闭 Clash Verge 后接管测试，以此为准）
 
 - 工程：`~/Desktop/ClashMimoV1`（Tauri 2 + Rust + Vue 3，仅 Apple Silicon）；运行 App `~/Desktop/ClashMimoV1.app`（未签名，首次右键「打开」）；数据目录 `~/Library/Application Support/VueClashMimoV1/`。
 - 身份/端口：产品名 `ClashMimoV1`，identifier `com.guoyuan.vueclashmimo.gptv1`；mixed 47617 / control 19092 / DNS 1055 / 查 IP 47618–47637 / 热更新 47638 / 单实例 47639；fake-ip 198.20.0.1/16。
@@ -11,6 +11,7 @@
   4. `core_tun.rs`：系统代理开启后异步真流量验证失败文案改为「已开启但真流量验证失败：当前节点真流量不通且无可用节点可切换」（旧文案自相矛盾）；手动选节点（`selectionSource=manual`）不被自动切换覆盖；轮询不再把其他流程拉起内核误报为「内核已自动重启」。
   5. `ipc_dispatch.rs`：`tun` 分支 `tx_begin` 移到助手确认之后，授权取消不再残留 aborted 事务；`mode`（global→PROXY）与 `select-proxy`（PROXY→订阅分组）不再静默忽略内核 API 失败，失败按事务回滚。
   6. `traffic.rs`：去掉流量采样/快照的 `unwrap()`，`traffic` 缺失时安全返回默认值。
+  7. 2026-12-30（关闭 Verge 后接管测试现场发现）：`node_switch.rs::pick_fastest_alive_excluding` 的候选过滤只排除 4 个名字，漏掉 `COMPATIBLE/PASS/PASS-RULE/REJECT-DROP`；真实节点全挂时 `COMPATIBLE` 测速 78ms 被误当唯一存活候选，随后必然报「找不到包含候选节点的订阅分组」。已新增 `base.rs::is_builtin_proxy_name` 统一排除 8 个内置/别名并补单测（未重新打包，桌面 v1.0.0 二进制仍是旧过滤）。
 - 日志核对（2026-12-29）：数据目录 `logs/error.log` 最后一条是 2026-12-27 12:41，之后无新错误；里面的 FORBIDDEN 来自已删除的旧热更新界面、TUN 助手空原因来自旧版 stderr 未捕获（代码已修），均为历史记录。`logs/core.log` 2026-12-29 00:26:25–00:26:40 出现 mihomo `dns resolve failed ... connect: network is unreachable`，同时段 Wi-Fi 短暂断网（00:33 已恢复、curl baidu=200），不是配置错误；内核常驻（pid 1343）与 19092 控制口正常。
 - 2026-12-29 01:09 v1.0.0 发布打包：
   - 最终全量检查：Node 93 pass / 0 fail / 0 skip；Rust 72 passed / 0 failed / 1 ignored（真机 ignored 用例未跑）；`tauri build --target aarch64-apple-darwin --bundles app dmg` 编译 `.app` 成功（arm64、`1.0.0`、`com.guoyuan.vueclashmimo.gptv1`、最低 macOS 11.0）。
@@ -18,9 +19,10 @@
   - 发布包对 `.app` 做整包 ad-hoc 签名（`codesign --force --deep --sign -`，`codesign --verify --deep --strict` 通过）；仍**未**使用 Apple 开发者签名、未公证，首次打开按 `RELEASE_NOTES.md` 右键「打开」。
   - 产物：`~/Desktop/ClashMimoV1.app`（新构建）；`src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/ClashMimoV1_1.0.0_aarch64.dmg`（34M，SHA-256 `e875200c00c8c12f7ed60ff2f83791bba801d6c46f60f79ccca77f82fb8a412a`）；仓库根 `ClashMimoV1.app.zip`（29M，SHA-256 `8b5fedc86a58d339dac17de7362220eb704dfb9f8c2c9a4e78939a84d9d06d7e`）。
   - 发布：GitHub `guoyuan96/ClashMimoV1` tag `v1.0.0` + Release（附 DMG 与 `.app.zip`）。
-- 验证（2026-12-29 最终）：Rust `cargo test --offline` 72 passed / 0 failed / 1 ignored；Node `node --test tests/*.test.mjs` 93 pass / 0 fail / 0 skip。
+- 验证（2026-12-30）：Rust `cargo test --offline` **73 passed / 0 failed / 1 ignored**（新增内置伪节点过滤单测）；Node `node --test tests/*.test.mjs` **93 pass / 0 fail / 0 skip**。
 - 真机验收（2026-12-30，桌面 v1.0.0 `.app` + v5 root 内核）已通过：点 X 隐藏到后台（进程与 47617/19092 仍在）；系统代理开（`scutil --proxy` 三协议指向 127.0.0.1:47617，走 47617 访问 baidu 200，`接管前验证…出口 IP 107.167.18.116 真通`）与关（三协议 Enable=0、Wi-Fi proxy `Enabled: No`、`close-proxy committed`）；TUN 开（`utun7 inet 198.20.0.1`、1/2/4/8/16/32/64/96… 分流路由走 utun7、不带代理环境直连 `api.ipify.org` 出口 IP 与节点一致 `107.167.18.116`）与关（utun7 与路由清零、默认路由回 en1、直连与 47617 均 200）；Cmd+Q 完全退出（`RunEvent::Exit` 日志链完整、App 与 root 内核退出、端口全关、系统代理还原为 0、终端环境无 47617 残留）。全程 `error.log` 无新增，`transactions.json` 40 条全 committed、0 pending。测试临时截图已全部清理（`/tmp` 无残留）。
-- 仍未做/未验证：关闭 Clash Verge 后从系统代理切到本软件接管的实测（当前 Clash Verge 也在运行）；Dock 右键「退出」（与 Cmd+Q 同走 `RunEvent::Exit`，未单独点）；24/48/72h 长测；Apple 开发者签名与公证（按未签名发布，仅整包 ad-hoc 签名）。
+- 关闭 Clash Verge 后接管测试（2026-12-30 20:16–20:20，桌面 v1.0.0 `.app`）：Verge 主进程及其 `verge-mihomo` 已退出（7897 closed，仅剩 root 常驻服务 `clash-verge-service` 空闲）、系统代理全 0 时启动 V1（root 内核 pid 37135、47617/19092/47639 监听）；开系统代理后 `scutil --proxy` 三协议 Enable=1 → 127.0.0.1:47617，`open-proxy` 事务 4 步全 ok 并 committed；关开关后 Enable=0、`close-proxy committed`；Cmd+Q 清理日志链完整、进程与端口全部释放。**但端到端真流量未通过**：39 个订阅节点 8 秒超时全 503/504（0 活），当前节点查 IP 得 HTTP 502，异步验证失败并如实记入 `error.log`（+2 行，10273→10646）；同时抓到并修复候选过滤漏 `COMPATIBLE` 的 bug（见上第 7 条）。详见 `docs/engineering/10_AUDIT_METHOD_AND_CASES.md`。
+- 仍未做/未验证：Dock 右键「退出」（与 Cmd+Q 同走 `RunEvent::Exit`，未单独点）；24/48/72h 长测；Apple 开发者签名与公证（按未签名发布，仅整包 ad-hoc 签名）；12-30 的候选过滤修复尚未重新打包进桌面 `.app`/DMG。
 - 下方为历史记录，与本节冲突处以本节为准（如旧条目里的「点 X 与 Dock 退出都完全退出」「未打包」「TUN 助手尚未安装」「TUN 助手升级未完成」等均已被取代）。
 
 ---

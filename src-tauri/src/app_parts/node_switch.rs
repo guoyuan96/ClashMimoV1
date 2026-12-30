@@ -45,7 +45,7 @@ fn pick_fastest_alive_excluding(shared: &SharedState, exclude: &str) -> Option<(
     let names: Vec<String> = proxies.values()
         .filter(|x| x.get("all").is_none())
         .filter_map(|x| x.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
-        .filter(|n| !["DIRECT", "REJECT", "GLOBAL", "PROXY"].contains(&n.as_str()) && n.as_str() != exclude).collect();
+        .filter(|n| !is_builtin_proxy_name(n) && n.as_str() != exclude).collect();
     if names.is_empty() { return None; }
     let (delays, _infra) = delay_all(names); // 基础设施失败的节点不在表里，不会被误选/误判
     let mut alive: Vec<(String, u64)> = delays.as_object().map(|o| o.iter()

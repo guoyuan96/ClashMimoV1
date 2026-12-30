@@ -920,4 +920,14 @@ mod tests {
         assert!(reasons.iter().any(|r| r.contains("属主")), "{:?}", reasons);
     }
 
+    #[test]
+    fn builtin_proxy_names_excluded_from_switch_candidates() {
+        for n in ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL", "PROXY"] {
+            assert!(is_builtin_proxy_name(n), "内置项 {} 必须被排除", n);
+        }
+        for n in ["[Ghepler] 美国洛杉矶2", "🇭🇰香港精品3", "COMPATIBLE-US", "PROXY-2"] {
+            assert!(!is_builtin_proxy_name(n), "真实节点 {} 不应被误排除", n);
+        }
+    }
+
 }

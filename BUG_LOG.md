@@ -1,3 +1,16 @@
+## 2026-12-30 关闭 Clash Verge 后接管测试 + 审计排查报告 + 自动切节点候选过滤 bug
+
+标签：#真机验收 #关闭ClashVerge #系统代理接管 #自动切换 #内置伪节点 #COMPATIBLE #审计方法 #报告 #节点全挂
+
+- 接管测试前置：Clash Verge 主进程（19821）用 `SIGTERM` 退出（`osascript quit` 被 macOS 拒 `-10004`），其 `verge-mihomo`（19852）随后退出；root 常驻服务 `clash-verge-service`（634）仍在但空闲。核验 `nc 127.0.0.1 7897` closed、系统代理三协议 Enable=0、V1 端口与 47617 全 closed、`error.log` 基线 10273 字节（SHA-256 `a966dbdf…f5493`）、`transactions.json` 40 条全 committed。
+- 启动 V1（桌面 v1.0.0 `.app`）：App pid 36982，root 内核 pid 37135（v5 助手拉起）；47617/19092/47639 监听。
+- 接管动作：点首页「系统代理」开关后 `scutil --proxy` 三协议 Enable=1 → 127.0.0.1:47617；`tx-1798633019987-1 open-proxy` 4 步全 ok 并 committed；点关后 Enable=0、`networksetup -getwebproxy Wi-Fi` → `Enabled: No`、`close-proxy committed`；Cmd+Q 退出清理日志链完整（RunEvent::Exit→入口→开始→终端注入清除→结束），V1 App/root 内核退出、三端口全关、系统代理保持 0。**OS 层接管链路通过**。
+- 端到端真流量**未通过（环境原因）**：当前节点 `[Ghepler] 美国洛杉矶2` 查 IP HTTP 502；对 39 个订阅节点用 controller `/proxies/<name>/delay` 8 秒超时、两个 URL 复核全部 503/504（0 存活）；直连与规则直连 baidu 200。`error.log` 新增 2 行（10273→10646）：`自动切换失败：在 /proxies 里找不到包含候选节点的订阅分组…` 与 `系统代理已开启但真流量验证失败：当前节点真流量不通且无可用节点可切换…`。`transactions.json` 最终 40 条全 committed、0 pending。
+- 修复 10（候选过滤漏内置伪节点）：`node_switch.rs::pick_fastest_alive_excluding` 旧过滤只排 `DIRECT/REJECT/GLOBAL/PROXY`；`/proxies` 里无 `all` 字段的内置项还有 `COMPATIBLE/PASS/PASS-RULE/REJECT-DROP`，真实节点全挂时 `COMPATIBLE` 延迟测试 78ms 被当唯一存活候选，后续必然找不到包含它的订阅分组并输出误导日志。修复：`base.rs` 新增 `is_builtin_proxy_name` 统一排除 8 个内置/别名，`pick_fastest_alive_excluding` 改用它；`app.rs` 新增单测 `builtin_proxy_names_excluded_from_switch_candidates`。
+- 报告：新增 `docs/engineering/10_AUDIT_METHOD_AND_CASES.md`（审计逻辑、七类交叉比对、10 个问题"为什么不行"、3 个完整排查示例、接管测试记录与边界）。README 顶部当前状态同步。
+- 验证：Rust `cargo test --lib` 73 passed / 0 failed / 1 ignored；Node `node --test tests/*.test.mjs` 93 pass / 0 fail / 0 skip。临时截图 `/tmp/v1-home.png` 已删。未重新打包，桌面 v1.0.0 二进制仍是旧候选过滤。
+- 附带观察（未改代码）：启动日志 42.332「内核已以管理员权限常驻启动 pid=37135」后 0.14s 出现「内核不在（常驻模式），自动拉起内核 / 内核已自动重启」，实际 pid 未变，日志口径仍可能误报，留待后续按 pid 前后是否变化判定。
+
 ## 2026-12-30 v1.0.0 真机验收：系统代理 / TUN / 点 X 隐藏 / Cmd+Q 退出清理
 
 标签：#真机验收 #系统代理 #TUN #退出清理 #点X隐藏 #日志 #v1.0.0
@@ -592,6 +605,7 @@
 - 构建缓存清理：测试/构建完成后按用户要求删除 `src-tauri/target`、`node_modules`、`dist`、`renderer-dist`、`src-tauri/gen` 等编译/缓存产物，仅保留源码（部署的 `~/Desktop/VueClashMimoV2.app` 与数据目录热更新文件不受影响）。
 
 ## 更新日志
+- 2026-12-30 20:30 关闭 Clash Verge 后接管测试：系统代理写入/事务/关闭/退出清理通过，端到端真流量因 39 个订阅节点全 503/504 未通过；修复自动切节点候选漏 `COMPATIBLE` 等内置伪节点（`is_builtin_proxy_name` + 单测），Rust 73/0/1、Node 93/0；新增 `docs/engineering/10_AUDIT_METHOD_AND_CASES.md` 审计方法报告；README 同步（未重新打包）。
 - 2026-12-30 03:52 v1.0.0 真机验收（系统代理开/关、TUN 开/关实测流量、点 X 隐藏、Cmd+Q 退出清理、error.log 无新增、transactions 0 pending；测试临时文件已清理）；README 顶部当前状态同步。
 - 2026-12-29 01:12 v1.0.0 最终全量检查通过（Node 93/0，Rust 72/0/1 ignored）并打包发布：arm64 `.app` 构建 + 整包 ad-hoc 签名、`hdiutil` 手工生成并校验 DMG（Tauri `bundle_dmg.sh` 因新版 macOS grep 正则报错）、桌面放置新 App、更新 `.app.zip`、提交打 tag `v1.0.0` 并创建 GitHub Release（附 DMG 与 zip）；README 当前状态与 BUG_LOG 同步。
 - 2026-12-29 00:45 桌面 ClashMimoV1 审计修复批：error/core/panic 日志加 `LOG_WRITE_LOCK` 整行单次 write 修复交错乱码；`sudoers_rule_ok` 识别 v5 `Defaults!` 行 + sudoers 不可读不再误报 upgradeRequired；`migrate_state` 不覆盖用户 global/direct；系统代理异步验证文案修正 + 手动节点不被自动切换；轮询不再误报「内核已自动重启」；TUN 取消授权不残留 aborted 事务；mode/select-proxy 不再忽略内核 API 失败；traffic 去 unwrap；Rust 72/72+1 ignored、Node 93/93；README/09 文档口径清理。未重新打包、未真机。
