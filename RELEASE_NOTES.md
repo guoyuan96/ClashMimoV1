@@ -23,6 +23,11 @@
 - 修复启动日志误报「内核已自动重启」：按拉起前后 pid 是否变化判定，pid 未变时记「内核已由其他启动流程拉起，确认运行中」。
 - 包含 v1.0.0 之后的全部审计修复（日志并发整行写、v5 sudoers 校验、state 迁移保留模式、事务回滚、流量统计去 unwrap 等）。
 
+## 下载文件校验（v1.0.3）
+
+- `ClashMimoV1_1.0.3_aarch64.dmg`：SHA-256 `e677466c27594a2bdc124755a0ca95f178e99dbfa7f47cb651e9389d9ba12b42`
+- `ClashMimoV1.app.zip`：SHA-256 `6da9895060a238b8b970db5184c5b2531c0ba5a5a904dff1ce7bcdbabdfdb8d2`
+
 ## 是什么
 
 macOS 代理客户端（Tauri + Rust + Vue，内置 mihomo v1.19.35 内核）。系统代理与 TUN 独立开关，内核常驻，退出还原接管前网络配置并清理终端代理注入。
