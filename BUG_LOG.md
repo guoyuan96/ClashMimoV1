@@ -645,6 +645,7 @@
 - 构建缓存清理：测试/构建完成后按用户要求删除 `src-tauri/target`、`node_modules`、`dist`、`renderer-dist`、`src-tauri/gen` 等编译/缓存产物，仅保留源码（部署的 `~/Desktop/VueClashMimoV2.app` 与数据目录热更新文件不受影响）。
 
 ## 更新日志
+- 2026-12-31 01:40 清理临时快照：删除工程内全部 `.bak-*` 改前备份 / `.backup-20261227-*` 备份目录共 121 项（其中 92 项曾被 git 跟踪，其余为忽略文件），以及家目录 `~/proxy.bak-*` 2 份；`/tmp` 无残留；Node 93/0 复跑通过。功能代码未改动，发布产物不变（桌面 v1.0.3 与 Release 一致）。
 - 2026-12-31 01:28 v1.0.3：查 IP 失败/切节点/过期缓存不再把旧 IP 冒充当次结果——旧 IP 置灰标「旧结果」+ 更新时间行 + 错误同屏显示，并修复「有旧 IP 时 15 秒自动重试被守卫拦住」的 bug；真机用 300G 用尽订阅验证（失败后约 15 秒自动重试、无自动换节点、SIGTERM 清理链完整），Dock 右键菜单「退出」项截图确认（点击自动化受限，与 Cmd+Q 同走 RunEvent::Exit）；Rust 75/0/1、Node 93/0，重打包 DMG/zip 并发布 v1.0.3。
 - 2026-12-30 21:15 v1.0.2：按真实服务商信号识别配额用尽（占位节点名/用量头 remaining=0/到期/403），订阅卡片红字提示、持续暂停自动换节点；修复 v1.0.1 只认 403 文本的漏检；真机用当前「流量已用完」订阅实测通过（Rust 75/0/1、Node 93/0），重打包 DMG/zip 并发布 v1.0.2。
 - 2026-12-30 20:50 300G 流量用尽复盘：查清状态快照 292.5/300 GiB 已用、V1 自身账本约 1.94 GiB；新增节点 403（流量用尽/到期）识别与 10 分钟节流、暂停自动换节点、查 IP/验证文案提示（`StatsDomain.quota_403_at`、`is_quota_exhausted_line` 等）；修复启动日志误报自动重启（pid 前后比较）；新增单测；版本升 1.0.1 并重新打包 `.app`/DMG、更新桌面 App 与 GitHub Release v1.0.1；Rust 74/0/1、Node 93/0。
@@ -849,3 +850,10 @@
 
 ## 2026-12-27 打开黄色「正在读取应用状态」提示去掉（已同步 Mac，未打包真机验证）
 - 根源：App.vue 状态横幅 `state-health-banner` 在 stateHealth!=='ready' 时显示，loading 阶段即出黄色条。修复：横幅只在 stateHealth==='error' 时显示（保留失败原因+重新读取按钮），loading 不再显示任何提示。备份 App.vue/unit.test.mjs `.bak-20261227-noloadingbanner`。验证：Node 全量 93 项 92 过 1 跳过 0 失败（VM，新增回归断言）；Mac App.vue 回读与 VM 一致。打包后验打开无黄色条。
+
+## 2026-12-31 01:40 清理临时快照与备份（#cleanup #snapshot #tmp）
+
+- 背景：v1.0.3 发布后收尾，按用户要求「快照 tmp 全部 delete」。
+- 删除清单：工程内 `*.bak-*`（改前备份，89 个文件）与 `.backup-20261227-optimize/`、`.backup-20261227-p1p2/`、`.backup-20261227-terminal/` 共 121 项（含 30 个被 git 跟踪的 `.bak-*` + 62 个被跟踪的 `.backup-*` 内文件）；`~/proxy.bak-20261229-before-port-guard`、`~/proxy.bak-20261230-before-netroute` 2 份。
+- 保留：`.gitignore` 中 `*.bak-*` / `.backup-*/` 规则（单测断言引用）；应用运行数据目录的滚动备份 `state.json.bak` / `config.yaml.bak`（程序自用，非测试快照）；根目录已发布过的 v1.0.2 本地 zip（`ClashMimoV1.app.zip`，Release 资产另有存档，暂未删）。
+- 核对：删除后工程内匹配 0 项、`/tmp` 相关残留 0 项；`node --test tests/*.test.mjs` 93 pass / 0 fail；功能代码未改动，桌面 `ClashMimoV1.app`（v1.0.3）与发布包不变。
