@@ -177,6 +177,7 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                 }
             };
             tx_commit_and_reload(shared, &mut tx, &previous_state, "热重载内核应用导入的订阅")?;
+            recompute_quota_state_from_state(shared);
             Ok(json!({"count": count, "msg": msg}))
         }
         "switch-sub" => {
@@ -207,6 +208,7 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                 tx.step("内核未运行，当前订阅在启动后生效", true, "");
             }
             tx.commit();
+            recompute_quota_state_from_state(shared);
             Ok(Value::Null)
         }
         "refresh-sub" => {
@@ -240,7 +242,17 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
                 current_name
             };
             tx_commit_and_reload(shared, &mut tx, &previous_state, "热重载内核应用刷新后的订阅")?;
-            Ok(json!(format!("订阅「{}」已刷新，{} 个节点", current_name, count)))
+            recompute_quota_state_from_state(shared);
+            let quota_tail = {
+                let sh = lock_bg(&shared);
+                let cur = sh.state.get("currentSubId").and_then(|v| v.as_str()).unwrap_or("");
+                subs(&sh.state).into_iter().find(|s| s.get("id").and_then(|v| v.as_str()) == Some(cur))
+                    .or_else(|| subs(&sh.state).into_iter().next())
+                    .filter(|s| s.get("quotaExhausted").and_then(|v| v.as_bool()).unwrap_or(false))
+                    .and_then(|s| s.get("quotaNotice").and_then(|v| v.as_str()).map(|n| format!("；{}", n)))
+                    .unwrap_or_default()
+            };
+            Ok(json!(format!("订阅「{}」已刷新，{} 个节点{}", current_name, count, quota_tail)))
         }
         "delete-sub" => {
             let id = arg_str(arg);
@@ -265,6 +277,7 @@ fn dispatch(shared: &SharedState, channel: &str, arg: &Value) -> Result<Value, S
             };
             // 内核打开软件就常驻、退出才停：删光订阅只热重载空配置，不杀内核、不动两开关
             tx_commit_and_reload(shared, &mut tx, &previous_state, "热重载内核应用删除订阅后的配置")?;
+            recompute_quota_state_from_state(shared);
             Ok(json!(format!("订阅「{}」已删除，还剩 {} 条", name, remaining)))
         }
         "toggle" => {

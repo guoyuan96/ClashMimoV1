@@ -910,7 +910,7 @@ fn verify_current_node_or_switch(shared: &SharedState) -> Result<(), String> {
         }
         if attempt == 3 { break; }
         if quota_blocked_recent(shared) {
-            push_log(shared, "level=warning 节点返回 403（流量可能已用尽或订阅已到期），停止自动换节点");
+            push_log(shared, "level=warning 订阅流量已用尽或已到期，停止自动换节点");
             break;
         }
         // P1-004：手动选择的节点不能被自动逻辑静默覆盖——真流量不通只提示，不自动换节点改写 state
@@ -930,7 +930,7 @@ fn verify_current_node_or_switch(shared: &SharedState) -> Result<(), String> {
         }
     }
     if quota_blocked_recent(shared) {
-        return Err("订阅流量可能已用尽或已到期（节点返回 403），请到订阅站查看剩余流量/续费".into());
+        return Err("订阅流量可能已用尽或已到期，已暂停自动换节点；请到订阅站查看剩余流量/续费".into());
     }
     Err("当前节点真流量不通且无可用节点可切换".into())
 }

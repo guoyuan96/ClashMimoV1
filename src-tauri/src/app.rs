@@ -942,4 +942,35 @@ mod tests {
         assert!(!same_core_pid_after_ensure(37135, 38899));
     }
 
+    #[test]
+    fn quota_exhausted_detected_from_real_provider_signals() {
+        // 真机 2026-12-30 20:48：服务商只下发占位节点 [Ghepler] 流量已用完（server 127.0.0.1:1）
+        let proxies = vec![json!({"name": "[Ghepler] 流量已用完", "type": "http", "server": "127.0.0.1", "port": 1})];
+        let usage = json!({"upload": 0.0, "downloadBytes": 322655564960.0, "used": 322655564960.0,
+            "total": 322122547200.0, "remaining": 0.0, "expireAt": 0});
+        let (ex, notice) = quota_state_from_sub(&proxies, &usage, 1798634886);
+        assert!(ex);
+        assert!(notice.contains("流量已用尽"), "{}", notice);
+        // 正常订阅：真实节点 + 有余量
+        let ok_proxies = vec![json!({"name": "[Ghepler] 美国洛杉矶2"}), json!({"name": "🇭🇰香港精品3"})];
+        let ok_usage = json!({"used": 50.0, "total": 100.0, "expireAt": 1893456000});
+        let (ex, notice) = quota_state_from_sub(&ok_proxies, &ok_usage, 1798634886);
+        assert!(!ex && notice.is_empty(), "{}", notice);
+        // 有余量但服务商只发占位节点
+        let (ex, _) = quota_state_from_sub(&proxies, &json!({"used": 1.0, "total": 100.0}), 1798634886);
+        assert!(ex);
+        // 用量达标但节点名仍正常（用量快照）
+        let (ex, notice) = quota_state_from_sub(&ok_proxies, &usage, 1798634886);
+        assert!(ex && notice.contains("已用"), "{}", notice);
+        // 已到期
+        let (ex, notice) = quota_state_from_sub(&ok_proxies, &json!({"used": 1.0, "total": 100.0, "expireAt": 1700000000}), 1798634886);
+        assert!(ex && notice.contains("到期"), "{}", notice);
+        for n in ["[Ghepler] 流量已用完", "套餐已到期", "Traffic expired", "流量用尽"] {
+            assert!(is_quota_placeholder_name(n), "{} 应识别为占位/配额标记", n);
+        }
+        for n in ["[Ghepler] 美国洛杉矶2", "🇭🇰香港精品3", "剩余流量包节点"] {
+            assert!(!is_quota_placeholder_name(n), "{} 是真实节点名，不应误判", n);
+        }
+    }
+
 }

@@ -39,7 +39,8 @@
               <div class="sub-data-row"><span>来自：</span><span class="sub-url" :title="subUrls[s.id] || ''">{{ subUrls[s.id] || 0 }}</span></div>
               <div class="sub-data-row"><span>更新时间：</span><span>{{ s.updated || 0 }}</span></div>
               <div class="sub-data-row"><span>已使用/总量：</span><span>{{ fmtGB(s.used) }}/{{ fmtGB(s.total) }}</span></div>
-              <div class="sub-data-row"><span>剩余：</span><span>{{ fmtGB(s.remaining) }}</span></div>
+              <div class="sub-data-row"><span>剩余：</span><span>{{ (s.quotaExhausted || (s.total > 0 && s.used >= s.total)) ? '流量已用尽' : fmtGB(s.remaining) }}</span></div>
+              <div class="sub-data-row" v-if="s.quotaExhausted" style="color:#e5484d"><span>状态：</span><span>{{ s.quotaNotice || '订阅流量已用尽或已到期，请到订阅站续费/重置' }}</span></div>
               <div class="sub-data-row"><span>到期时间：</span><span>{{ fmtExpire(s.expire) || 0 }}</span></div>
               <div class="sub-data-row"><span>下次自动更新：</span><span>{{ fmtNextAuto(s.nextAutoUpdateAt) }}</span></div>
             </div>

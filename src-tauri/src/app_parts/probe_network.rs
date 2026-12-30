@@ -162,7 +162,45 @@ fn download_sub(url: &str) -> Result<Value, String> {
     if let (Some(o), Some(u)) = (out.as_object_mut(), usage.as_object()) {
         for (k, v) in u { o.insert(k.clone(), v.clone()); }
     }
+    // 配额/到期判定（真实服务商信号，不只是日志 403）：
+    // ① 节点全被服务商替换成占位名（如「[Ghepler] 流量已用完」，server 127.0.0.1:1）
+    // ② 用量头 total>0 且 used>=total（remaining 归零）
+    // ③ 到期时间已过
+    // 结果落到订阅对象 quotaExhausted/quotaNotice，供自动换节点与查 IP 提示使用；充值后刷新会自动清掉。
+    let (quota_exhausted, quota_notice) = quota_state_from_sub(&proxies, &usage, chrono::Utc::now().timestamp());
+    if let Some(o) = out.as_object_mut() {
+        o.insert("quotaExhausted".into(), json!(quota_exhausted));
+        o.insert("quotaNotice".into(), json!(quota_notice));
+    }
     Ok(out)
+}
+/// 纯函数：从订阅节点列表与用量头判定订阅是否已用尽/到期。
+fn quota_state_from_sub(proxies: &[Value], usage: &Value, now_secs: i64) -> (bool, String) {
+    let names: Vec<&str> = proxies.iter().filter_map(|p| p.get("name").and_then(|v| v.as_str())).collect();
+    let placeholders: Vec<&str> = names.iter().copied().filter(|n| is_quota_placeholder_name(n)).collect();
+    let all_placeholder = !names.is_empty() && placeholders.len() == names.len();
+    let total = usage.get("total").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let used = usage.get("used").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let expire_at = usage.get("expireAt").and_then(|v| v.as_i64()).unwrap_or(0);
+    let usage_exhausted = total > 0.0 && used >= total;
+    let expired = expire_at > 0 && now_secs > expire_at;
+    if all_placeholder {
+        let sample = placeholders.first().copied().unwrap_or("");
+        let detail = if usage_exhausted {
+            format!("已用 {} / 总量 {}", fmt_bytes(used), fmt_bytes(total))
+        } else { format!("{} 个节点均为占位节点（{}）", names.len(), sample) };
+        return (true, format!("订阅流量已用尽或已到期：{}；已暂停自动换节点，请到订阅站续费/重置流量", detail));
+    }
+    if usage_exhausted {
+        return (true, format!("订阅流量已用尽：已用 {} / 总量 {}；已暂停自动换节点，请到订阅站续费/重置流量", fmt_bytes(used), fmt_bytes(total)));
+    }
+    if expired {
+        let when = usage.get("expireAt").and_then(|v| v.as_i64())
+            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+            .map(|d| d.with_timezone(&chrono::Local).format("%Y/%m/%d").to_string()).unwrap_or_default();
+        return (true, format!("订阅已到期（{}）；已暂停自动换节点，请到订阅站续费", when));
+    }
+    (false, String::new())
 }
 // 国内 DNS 直接解析（避开 fake-ip），给直连测速做 resolve 覆盖
 fn dns_resolve_a(host: &str) -> Option<std::net::IpAddr> {
@@ -496,10 +534,10 @@ fn proxy_info(shared: &SharedState) -> Result<Value, String> {
             let msg = if last_err.is_empty() { "查代理IP失败，请重试".to_string() } else { last_err };
             let quota = quota_blocked_recent(shared);
             let msg = if quota {
-                format!("{}（节点返回 403：订阅流量可能已用尽或已到期，请到订阅站查看剩余流量/续费）", msg)
+                format!("{}（订阅流量可能已用尽或已到期：请到订阅站查看剩余流量/续费）", msg)
             } else { msg };
             if quota {
-                push_log(shared, &format!("level=error 查代理IP失败：{}（已暂停自动换节点，30 秒冷却）", msg));
+                push_log(shared, &format!("level=error 查代理IP失败：{}（已暂停自动换节点）", msg));
             } else {
                 push_log(shared, &format!("level=error 查代理IP失败：{}（已触发自动换节点，30 秒冷却）", msg));
             }

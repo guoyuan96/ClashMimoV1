@@ -1,3 +1,15 @@
+## 2026-12-30 21:15 真机二次复盘：v1.0.1 仍漏检配额用尽（真实信号是占位节点 + 用量头），v1.0.2 修复
+
+标签：#配额耗尽 #占位节点 #流量已用完 #用量头 #真机实测 #v1.0.2 #自动换节点 #订阅刷新
+
+- 现场（21:11 启动桌面 v1.0.1 后看到 20:48 的残留日志与订阅状态）：服务商在 20:48 推送的新订阅只剩 1 个节点 `[Ghepler] 流量已用完`（`server: 127.0.0.1`、`port: 1`），`state.json` 订阅 `remaining=0`、`used=322655564960 > total=322122547200`（300.50GB/300GB）。此时 mihomo 日志是 `dial PROXY ... 127.0.0.1:1 connect error: connection refused`，不再出现 `err code: 403`，所以 v1.0.1 的 403 文本识别没有命中：界面仍报「查代理IP失败：HTTP 502（已触发自动换节点，30 秒冷却）」「节点超时且无可用节点可切换」，续报日志「恢复节点选择：分组 Ghepler 里已没有节点 [Ghepler] 美国洛杉矶2」。启动日志误报已确认真实修复：21:11:34 只记「内核已由其他启动流程拉起，确认运行中」。
+- 修复 13（按真实信号识别配额用尽）：`base.rs` 新增 `is_quota_placeholder_name`（流量已用完/用尽/用完/耗尽/不足、订阅/套餐/已到期/已过期/expired/流量耗尽等），`StatsDomain` 增加 `quota_exhausted`（域字段 10→11）；`probe_network.rs::download_sub` 新增纯函数 `quota_state_from_sub(proxies, usage, now)`，三种信号任一命中即 `quotaExhausted=true` 并写 `quotaNotice`：① 节点全为占位名；② `total>0 && used>=total`；③ `expireAt` 已过。结果随订阅对象落盘，充值后刷新自动变回 false。
+- 联动：`node_switch.rs::pick_fastest_alive_excluding` 排除占位名候选；`quota_blocked_recent` 在 `quota_exhausted` 为真时持续返回 true（不再只靠 10 分钟 403 节流），`trigger_node_switch`/查 IP/接管验证全程暂停自动换节点；新增 `recompute_quota_state_from_state` 并在 setup、seed 下载、import-sub、refresh-sub、switch-sub、delete-sub 后调用，首次进入用尽态写一条「level=warning 订阅流量已用尽或已到期：已用 … / 总量 …；已暂停自动换节点，请到订阅站续费/重置流量」；`verify_current_node_or_switch`/`proxy_info` 文案统一为「订阅流量可能已用尽或已到期…」，不再写死「节点返回 403」；refresh-sub 返回消息带配额提示。UI `SubscriptionsPage.vue`：剩余为 0 或 quotaExhausted 显示「流量已用尽」，用尽时显示红色状态行。
+- 真机验证（v1.0.2，21:11–21:12）：启动 pid 57641/内核 57793，启动日志无「内核已自动重启」；点订阅页刷新 → `state.json` 写入 `quotaExhausted=true`、`quotaNotice`，core.log 出现对应 warning，界面显示红色状态行「已用 300.50 GB / 总量 300.00 GB；已暂停自动换节点，请到订阅站续费/重置流量」；点首页代理 IP 刷新 → 日志「查代理IP失败：HTTP 502（订阅流量可能已用尽或已到期：请到订阅站查看剩余流量/续费）（已暂停自动换节点）」，不再出现「已触发自动换节点」「节点超时且无可用节点可切换」，无自动切换线程。Cmd+Q 退出清理链完整、三端口全关、系统代理保持 0；`transactions.json` 40 条全 committed。
+- 单测：`app.rs` 新增 `quota_exhausted_detected_from_real_provider_signals`（占位名/用量头/到期/正常四类）；Node 域字段计数 10→11、版本断言 1.0.2。结果 Rust `75 passed / 0 failed / 1 ignored`；Node `93 pass / 0 fail / 0 skip`。
+- v1.0.2 打包发布：版本升 `1.0.2`；`tauri build --bundles app` 成功；桌面 App 替换为 1.0.2（签名通过）；DMG `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/ClashMimoV1_1.0.2_aarch64.dmg`（SHA-256 `8ec7f65a104fb35082243f83c50254a9da9542c2998de7d0193b89b0de0939eb`，`hdiutil verify` 通过、只读挂载 App 签名通过、版本 1.0.2）；`ClashMimoV1.app.zip`（SHA-256 `6350a870c87b2642773fabed500809cbcefa3ed01a1f1be13575d1ed412db046`）；tag/Release `v1.0.2`。临时截图与旧版备份已清理。
+- 仍存/未验：① 配额充值/重置前无法做 V1 真流量端到端复核；② 占位名/到期识别依赖常见中英文文案，服务商换新文案需同步扩展（用量头 `used>=total` 这条不依赖文案）；③ 仍未做 Dock 右键退出单点、24/48/72h 长测、Apple 开发者签名+公证。
+
 ## 2026-12-30 300G 流量用尽复盘：配额耗尽识别 + 启动误报修复 + v1.0.1 重打包
 
 标签：#流量用尽 #300G #403 #配额耗尽 #自动切换 #启动日志误报 #v1.0.1 #重打包 #复盘
@@ -617,6 +629,7 @@
 - 构建缓存清理：测试/构建完成后按用户要求删除 `src-tauri/target`、`node_modules`、`dist`、`renderer-dist`、`src-tauri/gen` 等编译/缓存产物，仅保留源码（部署的 `~/Desktop/VueClashMimoV2.app` 与数据目录热更新文件不受影响）。
 
 ## 更新日志
+- 2026-12-30 21:15 v1.0.2：按真实服务商信号识别配额用尽（占位节点名/用量头 remaining=0/到期/403），订阅卡片红字提示、持续暂停自动换节点；修复 v1.0.1 只认 403 文本的漏检；真机用当前「流量已用完」订阅实测通过（Rust 75/0/1、Node 93/0），重打包 DMG/zip 并发布 v1.0.2。
 - 2026-12-30 20:50 300G 流量用尽复盘：查清状态快照 292.5/300 GiB 已用、V1 自身账本约 1.94 GiB；新增节点 403（流量用尽/到期）识别与 10 分钟节流、暂停自动换节点、查 IP/验证文案提示（`StatsDomain.quota_403_at`、`is_quota_exhausted_line` 等）；修复启动日志误报自动重启（pid 前后比较）；新增单测；版本升 1.0.1 并重新打包 `.app`/DMG、更新桌面 App 与 GitHub Release v1.0.1；Rust 74/0/1、Node 93/0。
 - 2026-12-30 20:30 关闭 Clash Verge 后接管测试：系统代理写入/事务/关闭/退出清理通过，端到端真流量因 39 个订阅节点全 503/504 未通过；修复自动切节点候选漏 `COMPATIBLE` 等内置伪节点（`is_builtin_proxy_name` + 单测），Rust 73/0/1、Node 93/0；新增 `docs/engineering/10_AUDIT_METHOD_AND_CASES.md` 审计方法报告；README 同步（未重新打包）。
 - 2026-12-30 03:52 v1.0.0 真机验收（系统代理开/关、TUN 开/关实测流量、点 X 隐藏、Cmd+Q 退出清理、error.log 无新增、transactions 0 pending；测试临时文件已清理）；README 顶部当前状态同步。

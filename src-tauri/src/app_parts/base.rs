@@ -34,6 +34,7 @@ pub struct StatsDomain {
     node_switch_at: i64,
     node_switching: bool,
     quota_403_at: i64,
+    quota_exhausted: bool,
 }
 pub struct UiDomain {
     logs: Vec<Value>,
@@ -76,7 +77,7 @@ impl Shared {
         Self {
             data: Mutex::new(DataDomain { state, recovered_from, last_unsupported_key: String::new() }),
             runtime: Mutex::new(RuntimeDomain { core: None, core_pid: 0, core_started_at: 0, run, quitting: false, proxy_lease: None, terminal_previous: Vec::new(), proxy_busy: 0, tun_learn_deadline: 0, config_fingerprint: 0, core_log_offset: u64::MAX, restart_fails: 0, restart_next_at: 0 }),
-            stats: Mutex::new(StatsDomain { last_totals: (0, 0, 0), speed: json!({}), last_proxy_speed: None, traffic: None, traffic_dirty: false, traffic_saved_at: 0, traffic_prev: HashMap::new(), node_switch_at: 0, node_switching: false, quota_403_at: 0 }),
+            stats: Mutex::new(StatsDomain { last_totals: (0, 0, 0), speed: json!({}), last_proxy_speed: None, traffic: None, traffic_dirty: false, traffic_saved_at: 0, traffic_prev: HashMap::new(), node_switch_at: 0, node_switching: false, quota_403_at: 0, quota_exhausted: false }),
             ui: Mutex::new(UiDomain { logs: Vec::new(), poll_fail_logged: false, last_callback_alert_at: 0, log_write_count: 0, app: None, net_cache: None, proxy_cache: None, last_error_log_key: String::new(), last_error_log_at: 0, log_seq: 0, log_pending: Vec::new(), log_last_emit_ms: 0, pending_focus: false }),
         }
     }
@@ -266,6 +267,15 @@ fn is_us_node(name: &str) -> bool {
 /// 被旧过滤漏放后误当选，随后报「找不到包含候选节点的订阅分组」。
 fn is_builtin_proxy_name(name: &str) -> bool {
     matches!(name, "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "PASS-RULE" | "COMPATIBLE" | "GLOBAL" | "PROXY")
+}
+/// 服务商在流量用尽/到期时下发的占位节点名（不是真实出口，也不可测速/当选）。
+/// 真机 2026-12-30 20:48：Ghelper 配额用尽后订阅只返回一个 `[Ghepler] 流量已用完`（server 127.0.0.1:1），
+/// 旧逻辑仍把它当节点去连，报「节点超时且无可用节点」，没有提示流量已用尽。
+fn is_quota_placeholder_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["流量已用完", "流量用尽", "流量用完", "流量耗尽", "已用尽", "已用完", "流量不足",
+     "订阅已到期", "套餐已到期", "已到期", "已过期", "expired", "traffic exhausted", "quota exceeded"]
+        .iter().any(|m| n.contains(m))
 }
 fn is_hk_node(name: &str) -> bool {
     name.contains("香港") || name.contains("Hong Kong") || name.contains("🇭🇰")

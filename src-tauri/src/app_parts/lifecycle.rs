@@ -50,6 +50,7 @@ pub fn run() {
             }
             start_hot_update(&shared_setup, app.handle());
             { let mut sh = lock_bg(&shared_setup); load_traffic(&mut sh); finalize_traffic(&mut sh); }
+            recompute_quota_state_from_state(&shared_setup);
             // P0-005：常驻循环由监督器托管：panic/意外返回 → 写 error.log → 退避重启，不再静默消失
             spawn_supervised(&shared_setup, "polling-loop", polling_loop);
             spawn_supervised(&shared_setup, "watchdog-loop", watchdog_loop);
@@ -98,6 +99,7 @@ pub fn run() {
                                 };
                                 // P0-001：先放 Shared 锁再落盘
                                 persist_after_unlock(&s3, sh, "background-or-best-effort state update");
+                                recompute_quota_state_from_state(&s3);
                                 push_log(&s3, "V2 已用复制的订阅 URL 自己下载节点");
                             }
                             Err(e) => push_log(&s3, &format!("level=error V2 用复制的 URL 下载订阅失败（URL 已保留，点更新重试）：{}", e)),

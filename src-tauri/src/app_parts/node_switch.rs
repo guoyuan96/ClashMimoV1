@@ -45,7 +45,7 @@ fn pick_fastest_alive_excluding(shared: &SharedState, exclude: &str) -> Option<(
     let names: Vec<String> = proxies.values()
         .filter(|x| x.get("all").is_none())
         .filter_map(|x| x.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
-        .filter(|n| !is_builtin_proxy_name(n) && n.as_str() != exclude).collect();
+        .filter(|n| !is_builtin_proxy_name(n) && !is_quota_placeholder_name(n) && n.as_str() != exclude).collect();
     if names.is_empty() { return None; }
     let (delays, _infra) = delay_all(names); // 基础设施失败的节点不在表里，不会被误选/误判
     let mut alive: Vec<(String, u64)> = delays.as_object().map(|o| o.iter()
@@ -122,12 +122,36 @@ fn note_quota_exhausted(shared: &SharedState, line: &str) {
         prev == 0 || now - prev >= 10 * 60 * 1000
     };
     if should_log {
-        push_log(shared, "level=warning 节点返回 403：订阅流量可能已用尽或已到期，请到订阅站查看剩余流量/续费（已暂停自动换节点，10 分钟内不重复提示）");
+        push_log(shared, "level=warning 节点返回 403：订阅流量可能已用尽或已到期，已暂停自动换节点；请到订阅站查看剩余流量/续费（10 分钟内不重复提示）");
     }
 }
 fn quota_blocked_recent(shared: &SharedState) -> bool {
-    let t = shared.lock_stats().quota_403_at;
-    t > 0 && now_ms() - t < 10 * 60 * 1000
+    let st = shared.lock_stats();
+    if st.quota_exhausted { return true; }
+    st.quota_403_at > 0 && now_ms() - st.quota_403_at < 10 * 60 * 1000
+}
+/// 每次订阅变化（刷新/导入/切换/删除/启动）后，用「当前订阅」的 quotaExhausted/quotaNotice
+/// 重新计算全局配额状态。用尽时置位并打一条用户可见提示；充值后刷新订阅变成 false 会自动解除。
+fn recompute_quota_state_from_state(shared: &SharedState) {
+    let (exhausted, notice) = {
+        let sh = lock_bg(shared);
+        let cur = sh.state.get("currentSubId").and_then(|v| v.as_str()).unwrap_or("");
+        let list = subs(&sh.state);
+        let sub = list.iter().find(|s| s.get("id").and_then(|v| v.as_str()) == Some(cur)).or_else(|| list.first());
+        let ex = sub.and_then(|s| s.get("quotaExhausted")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let notice = sub.and_then(|s| s.get("quotaNotice")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        (ex, notice)
+    };
+    let should_log = {
+        let mut st = shared.lock_stats();
+        let was = st.quota_exhausted;
+        st.quota_exhausted = exhausted;
+        if exhausted { st.quota_403_at = now_ms(); }
+        exhausted && !was
+    };
+    if should_log && !notice.is_empty() {
+        push_log(shared, &format!("level=warning {}", notice));
+    }
 }
 fn maybe_switch_on_timeout(shared: &SharedState, line: &str, level: &str) {
     if is_quota_exhausted_line(line) { note_quota_exhausted(shared, line); return; }

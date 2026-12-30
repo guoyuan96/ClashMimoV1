@@ -265,3 +265,25 @@ cd ~/Desktop/ClashMimoV1 && cargo test --offline --manifest-path src-tauri/Cargo
 3. **无法做端到端复核**：配额充值/重置前，所有订阅节点 403，无法验证「通过 V1 真流量出网」。12-29 21:00 之前的通过记录（出口 IP 107.167.18.116）不能替代当前版本回归。
 4. **长期项未做**：24/48/72h 长测、内存/泄漏曲线、Dock 右键退出单点、Apple Developer ID 签名+公证。
 5. **审计盲区反思**：上一轮 10 个 bug 都集中在「代码内部自洽性」（锁、日志、事务、过滤），没有按「外部依赖状态机」枚举场景（订阅正常/到期/流量用尽/IP 被封/节点 403/服务商 5xx），也没有把「配额用尽」列入不变量检查表——这是这次误判「节点全挂是外部环境原因」的根因。后续审计清单加一条：**对每个外部失败码（401/402/403/429/5xx/超时）写出系统应有的用户可见行为并验证**。
+
+### 8.4 真机二次复盘（21:11，v1.0.1 实测）：真实信号不是只有 403
+
+**现场证据**（v1.0.1 启动后看到的 20:48 数据）：
+
+- `state.json`：订阅 `Ghepler` 只有 1 个节点，`used=322,655,564,960`、`total=322,122,547,200`、`remaining=0`，更新时间 2026/12/30 20:48:06。
+- `mihomo/config.yaml`：`- name: '[Ghepler] 流量已用完'`、`server: 127.0.0.1`、`port: 1` —— 服务商在配额用尽后下发的不是 403，而是一个**占位节点**。
+- `core.log`：`dial PROXY ... --> ipinfo.io:80 error: 127.0.0.1:1 connect error: connection refused`，没有 `err code: 403`。
+- v1.0.1 表现：`查代理IP失败：HTTP 502（已触发自动换节点，30 秒冷却）`、`节点超时且无可用节点可切换`、`恢复节点选择：分组 Ghepler 里已没有节点 [Ghepler] 美国洛杉矶2`。
+
+**为什么旧修复不够**：v1.0.1 的 `is_quota_exhausted_line` 只在 mihomo 日志里找 `err code: 403` / 中文「流量已用尽」字样，而真实链路在「订阅已刷新」这一刻就已经能看出用尽（占位节点名 + 用量头归零），根本走不到 403。**教训**：错误处理不能只盯传输层错误码，订阅数据本身的状态字段和节点列表形状也是信号。
+
+**v1.0.2 修复**：
+
+1. `base.rs::is_quota_placeholder_name`：识别占位节点名（流量已用完/用尽/用完/耗尽/不足、已到期/已过期、expired 等）；`StatsDomain` 增 `quota_exhausted`。
+2. `probe_network.rs::quota_state_from_sub(proxies, usage, now)`：① 节点全为占位名；② `total>0 && used>=total`；③ `expireAt` 已过。命中即写入订阅 `quotaExhausted=true`、`quotaNotice`，刷新订阅时重新计算（充值后自动清除）。
+3. `node_switch.rs::recompute_quota_state_from_state`：启动、导入、刷新、切换、删除订阅后同步全局配额态；`quota_blocked_recent` 在 `quota_exhausted` 为真时持续返回 true，`trigger_node_switch` / 查 IP / 接管验证全部暂停自动换节点；`pick_fastest_alive_excluding` 排除占位节点。
+4. `SubscriptionsPage.vue`：剩余显示「流量已用尽」并用尽时显示红色状态行。
+
+**真机验证（21:11–21:12，桌面 v1.0.2）**：刷新订阅后 `state.json` 写入 `quotaExhausted=true`、界面红字「订阅流量已用尽或已到期：已用 300.50 GB / 总量 300.00 GB；已暂停自动换节点，请到订阅站续费/重置流量」；查 IP 失败日志变为「查代理IP失败：HTTP 502（订阅流量可能已用尽或已到期…）（已暂停自动换节点）」，不再出现「已触发自动换节点」与「节点超时且无可用节点」；Cmd+Q 退出清理正常，事务 40 条全 committed。Rust 75/0/1、Node 93/0。
+
+**审计清单再补一条**：对「订阅数据形状变化」也要建模——占位节点、空节点列表、节点指向回环地址（127.0.0.1:1）都可能是服务商的状态表达，而不是普通节点。
